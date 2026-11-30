@@ -37,7 +37,7 @@ export const DashboardView: React.FC = () => {
       <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-amber-500 via-amber-600 to-yellow-500 p-6 sm:p-8 text-white shadow-lg">
         <div className="relative z-10 max-w-2xl">
           <div className="inline-flex items-center px-3.5 py-1.5 rounded-full bg-black/25 border border-white/20 text-xs font-semibold backdrop-blur-md mb-3 text-amber-100 shadow-xs">
-            <span className="tracking-wide font-medium text-amber-50">pusat kendali e-voting Musyawarah Cabang</span>
+            <span className="tracking-wide font-medium text-amber-50">Pusat Kendali e-voting</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white mb-2">
             Selamat Datang di Panitia Pemilihan (PANLIH)
