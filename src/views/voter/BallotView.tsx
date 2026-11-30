@@ -29,6 +29,7 @@ export const BallotView: React.FC = () => {
     castVote,
     setVoterActiveView,
     logoutVoter,
+    refreshData,
   } = useApp();
 
   const activeOrtoms = getActiveOrtoms(formaturs);
@@ -80,6 +81,11 @@ export const BallotView: React.FC = () => {
       setVoterActiveView('profile');
     }
   }, [currentVoter, setVoterActiveView]);
+
+  // Always sync latest candidate Ortom assignments from Supabase upon opening ballot
+  useEffect(() => {
+    refreshData();
+  }, []);
 
   // Handle countdown effect when vote succeeds
   useEffect(() => {

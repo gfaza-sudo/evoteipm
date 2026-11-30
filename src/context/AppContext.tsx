@@ -166,6 +166,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setRole('voter');
       sessionStorage.setItem(STORAGE_KEY_VOTER_AUTH, JSON.stringify(result.voter));
       setVoterActiveView('profile');
+      await refreshData();
       return { success: true, message: result.message };
     }
     return { success: false, message: result.message };
