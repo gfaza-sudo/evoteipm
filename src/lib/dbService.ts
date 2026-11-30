@@ -4,8 +4,10 @@ import { checkSupabaseStatus, formatSupabaseError, hashPassword, supabase } from
 import {
   ORTOM_META,
   decodeDbFormatur,
+  decodePackedOrtomChoices,
   encodeDbNumberWithoutOrtomColumn,
   encodeFallbackDbNumber,
+  encodePackedOrtomChoices,
   getActiveOrtoms,
   getEffectiveRequiredChoicesForOrtom,
   getFormaturOrtom,
@@ -104,6 +106,7 @@ export interface BallotRecord {
 // In-memory or localStorage cache helper
 class DBService {
   private isSupabaseReady: boolean | null = null;
+  private settingsUsesPackedChoices = false;
 
   async initStatus(): Promise<{ connected: boolean; tablesReady: boolean; error?: string }> {
     const status = await checkSupabaseStatus();
@@ -118,11 +121,34 @@ class DBService {
       const { data, error } = await supabase.from('settings').select('*').limit(1).maybeSingle();
       if (!error && data) {
         this.isSupabaseReady = true;
-        const ipmChoices = Number(
-          data.max_formatur_choices_ipm ?? localOrtomChoices.ipm ?? data.max_formatur_choices ?? 7
-        );
-        const hwChoices = Number(data.max_formatur_choices_hw ?? localOrtomChoices.hw ?? 5);
-        const tsChoices = Number(data.max_formatur_choices_ts ?? localOrtomChoices.ts ?? 5);
+        const hasDedicatedCols =
+          data.max_formatur_choices_ipm != null &&
+          data.max_formatur_choices_hw != null &&
+          data.max_formatur_choices_ts != null;
+        const packed = decodePackedOrtomChoices(data.max_formatur_choices);
+
+        let ipmChoices: number;
+        let hwChoices: number;
+        let tsChoices: number;
+
+        if (hasDedicatedCols) {
+          this.settingsUsesPackedChoices = false;
+          ipmChoices = Number(data.max_formatur_choices_ipm);
+          hwChoices = Number(data.max_formatur_choices_hw);
+          tsChoices = Number(data.max_formatur_choices_ts);
+        } else if (packed.isPacked) {
+          this.settingsUsesPackedChoices = true;
+          ipmChoices = packed.ipm;
+          hwChoices = packed.hw ?? 5;
+          tsChoices = packed.ts ?? 5;
+          saveLocalOrtomChoices({ ipm: ipmChoices, hw: hwChoices, ts: tsChoices });
+        } else {
+          this.settingsUsesPackedChoices = false;
+          ipmChoices = Number(data.max_formatur_choices_ipm ?? packed.ipm ?? 7);
+          hwChoices = Number(data.max_formatur_choices_hw ?? localOrtomChoices.hw ?? 5);
+          tsChoices = Number(data.max_formatur_choices_ts ?? localOrtomChoices.ts ?? 5);
+        }
+
         const result: AppSettings = {
           id: data.id,
           org_name: data.org_name,
@@ -161,14 +187,15 @@ class DBService {
         if (!parsed.org_logo_fit) {
           parsed.org_logo_fit = 'contain';
         }
+        const packed = decodePackedOrtomChoices(parsed.max_formatur_choices);
         parsed.max_formatur_choices_ipm = Number(
-          parsed.max_formatur_choices_ipm ?? localOrtomChoices.ipm ?? parsed.max_formatur_choices ?? 7
+          parsed.max_formatur_choices_ipm ?? (packed.isPacked ? packed.ipm : localOrtomChoices.ipm ?? packed.ipm ?? 7)
         );
         parsed.max_formatur_choices_hw = Number(
-          parsed.max_formatur_choices_hw ?? localOrtomChoices.hw ?? 5
+          parsed.max_formatur_choices_hw ?? (packed.isPacked ? packed.hw : localOrtomChoices.hw ?? 5)
         );
         parsed.max_formatur_choices_ts = Number(
-          parsed.max_formatur_choices_ts ?? localOrtomChoices.ts ?? 5
+          parsed.max_formatur_choices_ts ?? (packed.isPacked ? packed.ts : localOrtomChoices.ts ?? 5)
         );
         parsed.max_formatur_choices = parsed.max_formatur_choices_ipm;
         localStorage.setItem(LOCAL_STORAGE_KEYS.SETTINGS, JSON.stringify(parsed));
@@ -181,23 +208,34 @@ class DBService {
 
   async updateSettings(settings: Partial<AppSettings>): Promise<AppSettings> {
     const current = await this.getSettings();
-    const ipmChoices = Math.max(
-      1,
-      Number(
-        settings.max_formatur_choices_ipm ??
-          settings.max_formatur_choices ??
-          current.max_formatur_choices_ipm ??
-          current.max_formatur_choices ??
-          7
+    const ipmChoices = Math.min(
+      99,
+      Math.max(
+        1,
+        Math.floor(
+          Number(
+            settings.max_formatur_choices_ipm ??
+              settings.max_formatur_choices ??
+              current.max_formatur_choices_ipm ??
+              current.max_formatur_choices ??
+              7
+          ) || 7
+        )
       )
     );
-    const hwChoices = Math.max(
-      1,
-      Number(settings.max_formatur_choices_hw ?? current.max_formatur_choices_hw ?? 5)
+    const hwChoices = Math.min(
+      99,
+      Math.max(
+        1,
+        Math.floor(Number(settings.max_formatur_choices_hw ?? current.max_formatur_choices_hw ?? 5) || 5)
+      )
     );
-    const tsChoices = Math.max(
-      1,
-      Number(settings.max_formatur_choices_ts ?? current.max_formatur_choices_ts ?? 5)
+    const tsChoices = Math.min(
+      99,
+      Math.max(
+        1,
+        Math.floor(Number(settings.max_formatur_choices_ts ?? current.max_formatur_choices_ts ?? 5) || 5)
+      )
     );
 
     const updated: AppSettings = {
@@ -211,6 +249,8 @@ class DBService {
     };
 
     saveLocalOrtomChoices({ ipm: ipmChoices, hw: hwChoices, ts: tsChoices });
+
+    const packedChoices = encodePackedOrtomChoices(ipmChoices, hwChoices, tsChoices);
 
     const fullPayload = {
       org_name: updated.org_name,
@@ -234,7 +274,7 @@ class DBService {
       org_period: updated.org_period,
       admin_username: updated.admin_username,
       admin_password_hash: updated.admin_password_hash,
-      max_formatur_choices: updated.max_formatur_choices,
+      max_formatur_choices: packedChoices,
       updated_at: updated.updated_at,
     };
     const basePayload = {
@@ -243,7 +283,7 @@ class DBService {
       org_period: updated.org_period,
       admin_username: updated.admin_username,
       admin_password_hash: updated.admin_password_hash,
-      max_formatur_choices: updated.max_formatur_choices,
+      max_formatur_choices: packedChoices,
       updated_at: updated.updated_at,
     };
 
@@ -1294,6 +1334,7 @@ class DBService {
     // Directly submit to Supabase when voterId is a Supabase UUID
     if (isValidUuid(voterId)) {
       const canUseLegacyRpc =
+        !this.settingsUsesPackedChoices &&
         activeOrtoms.length === 1 &&
         activeOrtoms[0] === 'IPM' &&
         uniqueIds.length === (settings.max_formatur_choices || 7);

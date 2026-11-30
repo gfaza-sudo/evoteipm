@@ -526,6 +526,8 @@ export const BallotView: React.FC = () => {
                   ? nextOrtom
                     ? `✓ Pilihan ${currentMeta.shortName} lengkap. Lanjut memilih formatur ${ORTOM_META[nextOrtom].name}.`
                     : '✓ Seluruh pilihan ortom lengkap. Siap konfirmasi dan kirim suara.'
+                  : currentSelected.length > requiredForCurrent
+                  ? `Kelebihan ${currentSelected.length - requiredForCurrent} pilihan. Batalkan ${currentSelected.length - requiredForCurrent} kandidat ${currentMeta.shortName}.`
                   : `Kurang ${requiredForCurrent - currentSelected.length} pilihan kandidat ${currentMeta.shortName} lagi.`}
               </p>
             </div>

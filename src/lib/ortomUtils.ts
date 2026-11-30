@@ -174,3 +174,30 @@ export function sortFormatursByOrtomAndNumber(list: Formatur[]): Formatur[] {
     return Number(a.number) - Number(b.number);
   });
 }
+
+export function encodePackedOrtomChoices(ipm: number, hw: number, ts: number): number {
+  const safeIpm = Math.min(99, Math.max(1, Math.floor(Number(ipm) || 7)));
+  const safeHw = Math.min(99, Math.max(1, Math.floor(Number(hw) || 5)));
+  const safeTs = Math.min(99, Math.max(1, Math.floor(Number(ts) || 5)));
+  return 1000000 + safeIpm * 10000 + safeHw * 100 + safeTs;
+}
+
+export function decodePackedOrtomChoices(rawValue?: number | null): {
+  isPacked: boolean;
+  ipm: number;
+  hw?: number;
+  ts?: number;
+} {
+  const num = Number(rawValue);
+  if (Number.isFinite(num) && num >= 1000000 && num < 2000000) {
+    const rem = num - 1000000;
+    const ipm = Math.min(99, Math.max(1, Math.floor(rem / 10000)));
+    const hw = Math.min(99, Math.max(1, Math.floor((rem % 10000) / 100)));
+    const ts = Math.min(99, Math.max(1, rem % 100));
+    return { isPacked: true, ipm, hw, ts };
+  }
+  return {
+    isPacked: false,
+    ipm: Number.isFinite(num) && num >= 1 ? Math.floor(num) : 7,
+  };
+}

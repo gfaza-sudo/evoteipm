@@ -133,6 +133,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     init();
   }, []);
 
+  // Automatically sync latest settings & formaturs when switching back to browser tab (PC/Mobile)
+  useEffect(() => {
+    let lastSyncAt = Date.now();
+    const handleSync = () => {
+      const now = Date.now();
+      if (now - lastSyncAt < 4000) return;
+      lastSyncAt = now;
+      refreshData();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        handleSync();
+      }
+    };
+    window.addEventListener('focus', handleSync);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('focus', handleSync);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
+
   // Admin login
   const loginAdmin = async (username: string, passwordPlain: string): Promise<{ success: boolean; message: string }> => {
     const currentSettings = await dbService.getSettings();

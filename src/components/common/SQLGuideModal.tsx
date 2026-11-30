@@ -41,6 +41,12 @@ ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS org_logo_fit VARCHAR(20) NO
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS max_formatur_choices_ipm INT NOT NULL DEFAULT 7;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS max_formatur_choices_hw INT NOT NULL DEFAULT 5;
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS max_formatur_choices_ts INT NOT NULL DEFAULT 5;
+UPDATE public.settings
+SET max_formatur_choices_ipm = ((max_formatur_choices - 1000000) / 10000),
+    max_formatur_choices_hw  = (((max_formatur_choices - 1000000) % 10000) / 100),
+    max_formatur_choices_ts  = ((max_formatur_choices - 1000000) % 100),
+    max_formatur_choices     = ((max_formatur_choices - 1000000) / 10000)
+WHERE max_formatur_choices >= 1000000 AND max_formatur_choices < 2000000;
 
 -- 2. ASAL PIMPINAN
 CREATE TABLE IF NOT EXISTS public.pimpinan_asal (
