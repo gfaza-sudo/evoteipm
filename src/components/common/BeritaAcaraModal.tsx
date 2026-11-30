@@ -1,5 +1,11 @@
-import React, { useState, useRef } from 'react';
-import { Formatur, AppSettings, VoteStats } from '../../types';
+import React, { useState, useRef, useEffect } from 'react';
+import { Formatur, AppSettings, VoteStats, OrtomType } from '../../types';
+import {
+  ORTOM_META,
+  getActiveOrtoms,
+  getEffectiveRequiredChoicesForOrtom,
+  getFormaturOrtom,
+} from '../../lib/ortomUtils';
 import {
   Download,
   X,
@@ -25,6 +31,7 @@ interface BeritaAcaraModalProps {
   formaturs: Formatur[];
   stats: VoteStats | null;
   settings: AppSettings;
+  initialOrtom?: 'ALL' | OrtomType;
 }
 
 export const BeritaAcaraModal: React.FC<BeritaAcaraModalProps> = ({
@@ -33,23 +40,48 @@ export const BeritaAcaraModal: React.FC<BeritaAcaraModalProps> = ({
   formaturs,
   stats,
   settings,
+  initialOrtom = 'ALL',
 }) => {
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [downloadSuccess, setDownloadSuccess] = useState(false);
+  const [selectedOrtom, setSelectedOrtom] = useState<'ALL' | OrtomType>(initialOrtom);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setSelectedOrtom(initialOrtom);
+    }
+  }, [isOpen, initialOrtom]);
 
   if (!isOpen) return null;
 
   // Dynamic Indonesian date calculated at the moment modal is viewed or downloaded
   const { fullDateText } = getCurrentIndonesianDate();
 
-  // Sort formaturs by votes descending (tie-break by candidate number)
-  const sortedFormaturs = [...formaturs].sort(
-    (a, b) => (b.votes_count || 0) - (a.votes_count || 0) || a.number - b.number
-  );
+  const activeOrtoms = getActiveOrtoms(formaturs);
+  const effectiveFilter: 'ALL' | OrtomType =
+    selectedOrtom !== 'ALL' && !activeOrtoms.includes(selectedOrtom) ? 'ALL' : selectedOrtom;
+  const targetOrtoms: OrtomType[] = effectiveFilter === 'ALL' ? activeOrtoms : [effectiveFilter];
 
-  const totalVotesCast = sortedFormaturs.reduce((acc, f) => acc + (f.votes_count || 0), 0);
-  const requiredChoices = settings.max_formatur_choices || 7;
+  const targetFormaturs = formaturs.filter((f) =>
+    targetOrtoms.includes(getFormaturOrtom(f))
+  );
+  const totalVotesCast = targetFormaturs.reduce((acc, f) => acc + (f.votes_count || 0), 0);
+  const requiredChoices = targetOrtoms.reduce(
+    (sum, o) => sum + getEffectiveRequiredChoicesForOrtom(formaturs, settings, o),
+    0
+  );
+  const ortomSubjectText =
+    targetOrtoms.length === 1
+      ? ORTOM_META[targetOrtoms[0]].name
+      : targetOrtoms.map((o) => ORTOM_META[o].name).join(', ');
+  const quotaSummaryText = targetOrtoms
+    .map(
+      (o) =>
+        `${ORTOM_META[o].shortName}: ${getEffectiveRequiredChoicesForOrtom(formaturs, settings, o)} orang`
+    )
+    .join(', ');
+
   const periodText = settings.org_period?.trim() || 'Periode 2026 - 2028';
   const periodHeading = periodText.toUpperCase().startsWith('PERIODE')
     ? periodText.toUpperCase()
@@ -80,7 +112,7 @@ export const BeritaAcaraModal: React.FC<BeritaAcaraModalProps> = ({
     }
   };
 
-  // Handle direct 2-page PDF export via pure vector jsPDF
+  // Handle direct PDF export via pure vector jsPDF
   const handleDownloadPDF = () => {
     setDownloadingPdf(true);
     setDownloadSuccess(false);
@@ -90,6 +122,7 @@ export const BeritaAcaraModal: React.FC<BeritaAcaraModalProps> = ({
         formaturs,
         stats,
         settings,
+        ortom: effectiveFilter,
       });
 
       if (ok) {
@@ -126,13 +159,43 @@ export const BeritaAcaraModal: React.FC<BeritaAcaraModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {activeOrtoms.length > 1 && (
+              <div className="flex items-center gap-1 p-1 bg-slate-800 rounded-xl border border-slate-700 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setSelectedOrtom('ALL')}
+                  className={`px-2.5 py-1 rounded-lg font-bold transition-colors ${
+                    effectiveFilter === 'ALL'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Semua
+                </button>
+                {activeOrtoms.map((o) => (
+                  <button
+                    key={o}
+                    type="button"
+                    onClick={() => setSelectedOrtom(o)}
+                    className={`px-2.5 py-1 rounded-lg font-bold transition-colors ${
+                      effectiveFilter === o
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {o}
+                  </button>
+                ))}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={handleDownloadPDF}
               disabled={downloadingPdf}
               className="inline-flex items-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-slate-950 font-bold rounded-xl text-xs shadow-xs transition-colors cursor-pointer"
-              title="Unduh berkas PDF resmi (2 Halaman)"
+              title="Unduh berkas PDF resmi"
             >
               {downloadingPdf ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -280,17 +343,31 @@ export const BeritaAcaraModal: React.FC<BeritaAcaraModalProps> = ({
                     BERITA ACARA REKAPITULASI DAN PENETAPAN HASIL PEMILIHAN
                   </h3>
                   <h3 className="text-sm font-extrabold uppercase tracking-wide text-slate-950 font-bold">
-                    CALON FORMATUR
+                    {targetOrtoms.length === 1
+                      ? `CALON FORMATUR ${ORTOM_META[targetOrtoms[0]].name.toUpperCase()}`
+                      : 'CALON FORMATUR ORTOM (IPM, HW, TAPAK SUCI)'}
                   </h3>
                 </div>
 
                 {/* Paragraf Pembuka - Ukuran Font 12 */}
                 <div className="space-y-2 mb-4 text-[12pt] leading-relaxed text-justify text-slate-900">
                   <p>
-                    Pada hari ini, <strong className="font-bold text-slate-950">{fullDateText}</strong>, bertempat di SD Muhammadiyah 1 & 2 Taman, Panitia Pemilihan (PANLIH) telah melaksanakan pemungutan dan penghitungan suara secara e-Voting pada agenda Pemilihan Calon Formatur Pimpinan Cabang Ikatan Pelajar Muhammadiyah Sepanjang untuk masa amanah {periodText}.
+                    Pada hari ini, <strong className="font-bold text-slate-950">{fullDateText}</strong>, bertempat di SD Muhammadiyah 1 & 2 Taman, Panitia Pemilihan (PANLIH) telah melaksanakan pemungutan dan penghitungan suara secara e-Voting pada agenda Pemilihan Calon Formatur {ortomSubjectText} untuk masa amanah {periodText}.
                   </p>
                   <p>
-                    Pelaksanaan pemilihan diselenggarakan secara Langsung, Umum, Bebas, Rahasia, Jujur, dan Adil (LUBER & JURDIL), dengan ketentuan setiap pemilih memiliki hak suara untuk memilih <strong className="font-bold text-slate-950">{requiredChoices} ({getNumberInWords(requiredChoices)}) orang calon formatur</strong> dari total {formaturs.length} ({getNumberInWords(formaturs.length)}) calon tetap formatur.
+                    {targetOrtoms.length === 1 ? (
+                      <>
+                        Pelaksanaan pemilihan diselenggarakan secara Langsung, Umum, Bebas, Rahasia, Jujur, dan Adil (LUBER & JURDIL), dengan ketentuan setiap pemilih memiliki hak suara untuk memilih{' '}
+                        <strong className="font-bold text-slate-950">
+                          {requiredChoices} ({getNumberInWords(requiredChoices)}) orang calon formatur
+                        </strong>{' '}
+                        dari total {targetFormaturs.length} ({getNumberInWords(targetFormaturs.length)}) calon tetap formatur.
+                      </>
+                    ) : (
+                      <>
+                        Pelaksanaan pemilihan diselenggarakan secara Langsung, Umum, Bebas, Rahasia, Jujur, dan Adil (LUBER & JURDIL), dengan ketentuan kuota pilihan per ortom ({quotaSummaryText}) dari total {targetFormaturs.length} calon tetap formatur.
+                      </>
+                    )}
                   </p>
                 </div>
 
@@ -344,68 +421,92 @@ export const BeritaAcaraModal: React.FC<BeritaAcaraModalProps> = ({
                 </div>
 
                 {/* II. HASIL PEROLEHAN SUARA & PENETAPAN FORMATUR TERPILIH */}
-                <div className="mb-2">
-                  <h4 className="text-[12pt] font-bold uppercase tracking-wider text-slate-950 mb-1.5">
+                <div className="mb-2 space-y-3">
+                  <h4 className="text-[12pt] font-bold uppercase tracking-wider text-slate-950">
                     II. HASIL PEROLEHAN SUARA & PENETAPAN FORMATUR TERPILIH
                   </h4>
-                  <table className="w-full text-[12pt] border border-slate-400 border-collapse">
-                    <thead>
-                      <tr className="bg-slate-100 font-bold border-b border-slate-400 text-slate-900">
-                        <th className="py-1 px-2 text-center w-12 border-r border-slate-400">Rank</th>
-                        <th className="py-1 px-2 text-center w-14 border-r border-slate-400">No. Urut</th>
-                        <th className="py-1 px-3 text-left border-r border-slate-400">Nama Calon Formatur</th>
-                        <th className="py-1 px-2 text-center w-24 border-r border-slate-400">Perolehan</th>
-                        <th className="py-1 px-2 text-center w-16 border-r border-slate-400">%</th>
-                        <th className="py-1 px-2 text-center w-36">Status Penetapan</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-300">
-                      {sortedFormaturs.map((formatur, idx) => {
-                        const isElected =
-                          totalVotesCast > 0 &&
-                          idx < requiredChoices &&
-                          (formatur.votes_count || 0) > 0;
-                        const percentage =
-                          totalVotesCast > 0
-                            ? ((formatur.votes_count / totalVotesCast) * 100).toFixed(1)
-                            : '0.0';
+                  {targetOrtoms.map((currentOrtom) => {
+                    const ortomCandidates = formaturs
+                      .filter((f) => getFormaturOrtom(f) === currentOrtom)
+                      .sort((a, b) => (b.votes_count || 0) - (a.votes_count || 0) || a.number - b.number);
+                    const ortomVotesTotal = ortomCandidates.reduce(
+                      (acc, f) => acc + (f.votes_count || 0),
+                      0
+                    );
+                    const ortomRequired = getEffectiveRequiredChoicesForOrtom(
+                      formaturs,
+                      settings,
+                      currentOrtom
+                    );
 
-                        return (
-                          <tr
-                            key={formatur.id}
-                            className={isElected ? 'bg-emerald-50/70 font-semibold' : 'bg-white'}
-                          >
-                            <td className="py-1 px-2 text-center border-r border-slate-300 font-bold">
-                              #{idx + 1}
-                            </td>
-                            <td className="py-1 px-2 text-center border-r border-slate-300 text-slate-700">
-                              [{String(formatur.number).padStart(2, '0')}]
-                            </td>
-                            <td className="py-1 px-3 border-r border-slate-300 text-slate-950">
-                              {formatur.name}
-                            </td>
-                            <td className="py-1 px-2 text-center font-bold border-r border-slate-300 text-slate-900">
-                              {formatur.votes_count} Suara
-                            </td>
-                            <td className="py-1 px-2 text-center border-r border-slate-300 text-slate-700">
-                              {percentage}%
-                            </td>
-                            <td className="py-1 px-2 text-center">
-                              {isElected ? (
-                                <span className="font-bold text-emerald-800 uppercase text-[11pt]">
-                                  TERPILIH (FORMATUR)
-                                </span>
-                              ) : (
-                                <span className="text-slate-400 text-[11pt]">
-                                  Belum Terpilih
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                    return (
+                      <div key={currentOrtom} className="space-y-1">
+                        {targetOrtoms.length > 1 && (
+                          <div className="text-[11pt] font-bold text-slate-900">
+                            {ORTOM_META[currentOrtom].name} ({ORTOM_META[currentOrtom].shortName}) — Kuorum {ortomRequired} Formatur
+                          </div>
+                        )}
+                        <table className="w-full text-[11.5pt] border border-slate-400 border-collapse">
+                          <thead>
+                            <tr className="bg-slate-100 font-bold border-b border-slate-400 text-slate-900">
+                              <th className="py-1 px-2 text-center w-12 border-r border-slate-400">Rank</th>
+                              <th className="py-1 px-2 text-center w-14 border-r border-slate-400">No. Urut</th>
+                              <th className="py-1 px-3 text-left border-r border-slate-400">Nama Calon Formatur</th>
+                              <th className="py-1 px-2 text-center w-24 border-r border-slate-400">Perolehan</th>
+                              <th className="py-1 px-2 text-center w-16 border-r border-slate-400">%</th>
+                              <th className="py-1 px-2 text-center w-36">Status Penetapan</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-300">
+                            {ortomCandidates.map((formatur, idx) => {
+                              const isElected =
+                                ortomVotesTotal > 0 &&
+                                idx < ortomRequired &&
+                                (formatur.votes_count || 0) > 0;
+                              const percentage =
+                                ortomVotesTotal > 0
+                                  ? ((formatur.votes_count / ortomVotesTotal) * 100).toFixed(1)
+                                  : '0.0';
+
+                              return (
+                                <tr
+                                  key={formatur.id}
+                                  className={isElected ? 'bg-emerald-50/70 font-semibold' : 'bg-white'}
+                                >
+                                  <td className="py-1 px-2 text-center border-r border-slate-300 font-bold">
+                                    #{idx + 1}
+                                  </td>
+                                  <td className="py-1 px-2 text-center border-r border-slate-300 text-slate-700">
+                                    [{String(formatur.number).padStart(2, '0')}]
+                                  </td>
+                                  <td className="py-1 px-3 border-r border-slate-300 text-slate-950">
+                                    {formatur.name}
+                                  </td>
+                                  <td className="py-1 px-2 text-center font-bold border-r border-slate-300 text-slate-900">
+                                    {formatur.votes_count} Suara
+                                  </td>
+                                  <td className="py-1 px-2 text-center border-r border-slate-300 text-slate-700">
+                                    {percentage}%
+                                  </td>
+                                  <td className="py-1 px-2 text-center">
+                                    {isElected ? (
+                                      <span className="font-bold text-emerald-800 uppercase text-[10.5pt]">
+                                        TERPILIH (FORMATUR)
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-400 text-[10.5pt]">
+                                        Belum Terpilih
+                                      </span>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -468,7 +569,19 @@ export const BeritaAcaraModal: React.FC<BeritaAcaraModalProps> = ({
                 {/* Paragraf Penetapan & Tanggung Jawab - Ukuran Font 12 */}
                 <div className="space-y-4 my-6 text-[12pt] leading-relaxed text-justify text-slate-900">
                   <p>
-                    Berdasarkan hasil perhitungan, Panitia Pemilihan menetapkan <strong className="font-bold text-slate-950">{requiredChoices} ({getNumberInWords(requiredChoices)}) nama calon formatur dengan perolehan suara terbanyak (Peringkat 1 s.d. {requiredChoices})</strong> secara sah sebagai Anggota Formatur Terpilih Pimpinan Cabang Ikatan Pelajar Muhammadiyah Sepanjang {periodText} yang bertugas menyusun kepengurusan lengkap bersama Ketua Umum terpilih dalam Rapat Formatur.
+                    {targetOrtoms.length === 1 ? (
+                      <>
+                        Berdasarkan hasil perhitungan, Panitia Pemilihan menetapkan{' '}
+                        <strong className="font-bold text-slate-950">
+                          {requiredChoices} ({getNumberInWords(requiredChoices)}) nama calon formatur dengan perolehan suara terbanyak (Peringkat 1 s.d. {requiredChoices})
+                        </strong>{' '}
+                        secara sah sebagai Anggota Formatur Terpilih {ortomSubjectText} {periodText} yang bertugas menyusun kepengurusan lengkap bersama Ketua Umum terpilih dalam Rapat Formatur.
+                      </>
+                    ) : (
+                      <>
+                        Berdasarkan hasil perhitungan, Panitia Pemilihan menetapkan Anggota Formatur Terpilih untuk masing-masing Organisasi Otonom ({quotaSummaryText}) secara sah untuk masa amanah {periodText} guna menyusun kepengurusan lengkap dalam Rapat Formatur.
+                      </>
+                    )}
                   </p>
                   <p>
                     Demikian Berita Acara ini dibuat dan ditandatangani dengan sebenar-benarnya serta dapat dipertanggungjawabkan di hadapan Peserta Musyawarah Cabang Ikatan Pelajar Muhammadiyah Sepanjang.

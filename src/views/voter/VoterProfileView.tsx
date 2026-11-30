@@ -14,15 +14,23 @@ import {
   Calendar,
 } from 'lucide-react';
 
+import {
+  ORTOM_META,
+  getActiveOrtoms,
+  getEffectiveRequiredChoicesForOrtom,
+  getTotalRequiredChoicesAllOrtoms,
+} from '../../lib/ortomUtils';
+
 export const VoterProfileView: React.FC = () => {
-  const { currentVoter, settings, setVoterActiveView, logoutVoter } = useApp();
+  const { currentVoter, formaturs, settings, setVoterActiveView, logoutVoter } = useApp();
 
   if (!currentVoter) {
     return null;
   }
 
   const hasVoted = currentVoter.has_voted;
-  const maxChoices = settings.max_formatur_choices || 7;
+  const activeOrtoms = getActiveOrtoms(formaturs);
+  const totalRequired = getTotalRequiredChoicesAllOrtoms(formaturs, settings);
 
   return (
     <div className="max-w-2xl mx-auto px-4 py-8 sm:py-12">
@@ -89,7 +97,9 @@ export const VoterProfileView: React.FC = () => {
 
             <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80">
               <span className="text-slate-400 block mb-0.5">Hak Suara Formatur</span>
-              <span className="font-bold text-amber-700 text-sm">Memilih {maxChoices} Formatur</span>
+              <span className="font-bold text-amber-700 text-sm">
+                Total {totalRequired} Formatur ({activeOrtoms.map((o) => `${o}: ${getEffectiveRequiredChoicesForOrtom(formaturs, settings, o)}`).join(' · ')})
+              </span>
             </div>
           </div>
         </div>
@@ -136,7 +146,10 @@ export const VoterProfileView: React.FC = () => {
                   <span>Petunjuk Penting Sebelum Masuk Bilik Suara:</span>
                 </div>
                 <ul className="list-disc ml-5 space-y-1 text-slate-700">
-                  <li>Anda memiliki hak untuk memilih <strong>{maxChoices} (tujuh)</strong> dari 9 Calon Formatur yang tersedia.</li>
+                  <li>
+                    Pemilihan dilakukan secara berurutan:{' '}
+                    <strong>{activeOrtoms.map((o) => `${ORTOM_META[o].name} (${getEffectiveRequiredChoicesForOrtom(formaturs, settings, o)})`).join(' → ')}</strong>.
+                  </li>
                   <li>Pelajari visi dan misi setiap kandidat sebelum menentukan pilihan.</li>
                   <li>Setelah konfirmasi pemilihan dikirim, pilihan <strong>tidak dapat diubah</strong> kembali.</li>
                 </ul>

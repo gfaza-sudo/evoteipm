@@ -1,3 +1,5 @@
+export type OrtomType = 'IPM' | 'HW' | 'TS';
+
 export interface PimpinanAsal {
   id: string;
   code: string;
@@ -24,6 +26,7 @@ export interface Formatur {
   id: string;
   number: number;
   name: string;
+  ortom?: OrtomType; // 'IPM' | 'HW' | 'TS'
   photo_url?: string;
   photo_position?: string; // CSS object-position e.g. "50% 20%"
   photo_scale?: number; // scale multiplier e.g. 1.0 - 1.5
@@ -43,7 +46,10 @@ export interface AppSettings {
   org_period: string;
   admin_username: string;
   admin_password_hash: string;
-  max_formatur_choices: number; // default 7
+  max_formatur_choices: number; // default 7 (IPM / legacy fallback)
+  max_formatur_choices_ipm?: number;
+  max_formatur_choices_hw?: number;
+  max_formatur_choices_ts?: number;
   updated_at?: string;
 }
 

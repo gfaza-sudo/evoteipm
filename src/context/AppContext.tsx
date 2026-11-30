@@ -48,6 +48,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     admin_username: 'admin',
     admin_password_hash: '88c5ac40891d2b53180e83ad67104286465af8b548d681240487392da288d057',
     max_formatur_choices: 7,
+    max_formatur_choices_ipm: 7,
+    max_formatur_choices_hw: 5,
+    max_formatur_choices_ts: 5,
   });
 
   const [stats, setStats] = useState<VoteStats | null>(null);

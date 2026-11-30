@@ -1,10 +1,32 @@
-import { AppSettings, Formatur, PimpinanAsal, Voter, VoteStats } from '../types';
+import { AppSettings, Formatur, OrtomType, PimpinanAsal, Voter, VoteStats } from '../types';
 import { INITIAL_FORMATURS, INITIAL_PIMPINAN, INITIAL_SETTINGS, INITIAL_VOTERS } from './initialData';
 import { checkSupabaseStatus, formatSupabaseError, hashPassword, supabase } from './supabase';
+import {
+  ORTOM_META,
+  decodeDbFormatur,
+  encodeFallbackDbNumber,
+  getActiveOrtoms,
+  getEffectiveRequiredChoicesForOrtom,
+  getFormaturOrtom,
+  normalizeOrtom,
+  sortFormatursByOrtomAndNumber,
+} from './ortomUtils';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function isValidUuid(val?: string | null): val is string {
   return Boolean(val && UUID_REGEX.test(val));
+}
+
+function isMissingColumnError(err: any): boolean {
+  if (!err) return false;
+  const msg = String(err.message || '').toLowerCase();
+  return err.code === 'PGRST204' || err.code === '42703' || msg.includes('column') || msg.includes('schema cache');
+}
+
+function isUniqueViolationError(err: any): boolean {
+  if (!err) return false;
+  const msg = String(err.message || '').toLowerCase();
+  return err.code === '23505' || msg.includes('duplicate key') || msg.includes('unique constraint');
 }
 
 export function formatPimpinanUserIdPrefix(code?: string | null): string {
@@ -18,6 +40,8 @@ const LOCAL_STORAGE_KEYS = {
   FORMATURS: 'evote_formaturs',
   VOTERS: 'evote_voters',
   VOTES: 'evote_votes_log',
+  ORTOM_CHOICES: 'evote_ortom_choices',
+  FORMATUR_ORTOM: 'evote_formatur_ortom',
 };
 
 // Safe localStorage helper to prevent QuotaExceededError crashes
@@ -26,6 +50,40 @@ function safeSetItem(key: string, value: string) {
     localStorage.setItem(key, value);
   } catch (err) {
     console.warn(`localStorage quota exceeded or failed on key "${key}":`, err);
+  }
+}
+
+function getLocalOrtomChoices(): { ipm?: number; hw?: number; ts?: number } {
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_KEYS.ORTOM_CHOICES);
+    if (raw) return JSON.parse(raw);
+  } catch {}
+  return {};
+}
+
+function saveLocalOrtomChoices(choices: { ipm: number; hw: number; ts: number }) {
+  safeSetItem(LOCAL_STORAGE_KEYS.ORTOM_CHOICES, JSON.stringify(choices));
+}
+
+function getLocalFormaturOrtomMap(): Record<string, OrtomType> {
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_KEYS.FORMATUR_ORTOM);
+    if (raw) return JSON.parse(raw);
+  } catch {}
+  return {};
+}
+
+function setLocalFormaturOrtom(id: string, ortom: OrtomType) {
+  const map = getLocalFormaturOrtomMap();
+  map[id] = ortom;
+  safeSetItem(LOCAL_STORAGE_KEYS.FORMATUR_ORTOM, JSON.stringify(map));
+}
+
+function removeLocalFormaturOrtom(id: string) {
+  const map = getLocalFormaturOrtomMap();
+  if (id in map) {
+    delete map[id];
+    safeSetItem(LOCAL_STORAGE_KEYS.FORMATUR_ORTOM, JSON.stringify(map));
   }
 }
 
@@ -48,10 +106,16 @@ class DBService {
 
   // --- SETTINGS ---
   async getSettings(): Promise<AppSettings> {
+    const localOrtomChoices = getLocalOrtomChoices();
     try {
       const { data, error } = await supabase.from('settings').select('*').limit(1).maybeSingle();
       if (!error && data) {
         this.isSupabaseReady = true;
+        const ipmChoices = Number(
+          data.max_formatur_choices_ipm ?? localOrtomChoices.ipm ?? data.max_formatur_choices ?? 7
+        );
+        const hwChoices = Number(data.max_formatur_choices_hw ?? localOrtomChoices.hw ?? 5);
+        const tsChoices = Number(data.max_formatur_choices_ts ?? localOrtomChoices.ts ?? 5);
         const result: AppSettings = {
           id: data.id,
           org_name: data.org_name,
@@ -61,7 +125,10 @@ class DBService {
           org_period: data.org_period,
           admin_username: data.admin_username,
           admin_password_hash: data.admin_password_hash,
-          max_formatur_choices: data.max_formatur_choices || 7,
+          max_formatur_choices: ipmChoices,
+          max_formatur_choices_ipm: ipmChoices,
+          max_formatur_choices_hw: hwChoices,
+          max_formatur_choices_ts: tsChoices,
           updated_at: data.updated_at,
         };
         safeSetItem(LOCAL_STORAGE_KEYS.SETTINGS, JSON.stringify(result));
@@ -87,6 +154,16 @@ class DBService {
         if (!parsed.org_logo_fit) {
           parsed.org_logo_fit = 'contain';
         }
+        parsed.max_formatur_choices_ipm = Number(
+          parsed.max_formatur_choices_ipm ?? localOrtomChoices.ipm ?? parsed.max_formatur_choices ?? 7
+        );
+        parsed.max_formatur_choices_hw = Number(
+          parsed.max_formatur_choices_hw ?? localOrtomChoices.hw ?? 5
+        );
+        parsed.max_formatur_choices_ts = Number(
+          parsed.max_formatur_choices_ts ?? localOrtomChoices.ts ?? 5
+        );
+        parsed.max_formatur_choices = parsed.max_formatur_choices_ipm;
         localStorage.setItem(LOCAL_STORAGE_KEYS.SETTINGS, JSON.stringify(parsed));
         return parsed;
       } catch {}
@@ -97,13 +174,52 @@ class DBService {
 
   async updateSettings(settings: Partial<AppSettings>): Promise<AppSettings> {
     const current = await this.getSettings();
+    const ipmChoices = Math.max(
+      1,
+      Number(
+        settings.max_formatur_choices_ipm ??
+          settings.max_formatur_choices ??
+          current.max_formatur_choices_ipm ??
+          current.max_formatur_choices ??
+          7
+      )
+    );
+    const hwChoices = Math.max(
+      1,
+      Number(settings.max_formatur_choices_hw ?? current.max_formatur_choices_hw ?? 5)
+    );
+    const tsChoices = Math.max(
+      1,
+      Number(settings.max_formatur_choices_ts ?? current.max_formatur_choices_ts ?? 5)
+    );
+
     const updated: AppSettings = {
       ...current,
       ...settings,
+      max_formatur_choices: ipmChoices,
+      max_formatur_choices_ipm: ipmChoices,
+      max_formatur_choices_hw: hwChoices,
+      max_formatur_choices_ts: tsChoices,
       updated_at: new Date().toISOString(),
     };
 
+    saveLocalOrtomChoices({ ipm: ipmChoices, hw: hwChoices, ts: tsChoices });
+
     const fullPayload = {
+      org_name: updated.org_name,
+      org_logo: updated.org_logo,
+      org_logo_aspect: updated.org_logo_aspect || 'rectangle',
+      org_logo_fit: updated.org_logo_fit || 'contain',
+      org_period: updated.org_period,
+      admin_username: updated.admin_username,
+      admin_password_hash: updated.admin_password_hash,
+      max_formatur_choices: updated.max_formatur_choices,
+      max_formatur_choices_ipm: updated.max_formatur_choices_ipm,
+      max_formatur_choices_hw: updated.max_formatur_choices_hw,
+      max_formatur_choices_ts: updated.max_formatur_choices_ts,
+      updated_at: updated.updated_at,
+    };
+    const midPayload = {
       org_name: updated.org_name,
       org_logo: updated.org_logo,
       org_logo_aspect: updated.org_logo_aspect || 'rectangle',
@@ -142,7 +258,10 @@ class DBService {
 
     if (targetId) {
       let { error } = await supabase.from('settings').update(fullPayload).eq('id', targetId);
-      if (error && error.message?.includes('column')) {
+      if (error && isMissingColumnError(error)) {
+        ({ error } = await supabase.from('settings').update(midPayload).eq('id', targetId));
+      }
+      if (error && isMissingColumnError(error)) {
         ({ error } = await supabase.from('settings').update(basePayload).eq('id', targetId));
       }
       if (error) {
@@ -151,7 +270,10 @@ class DBService {
       updated.id = targetId;
     } else {
       let res = await supabase.from('settings').insert(fullPayload).select().single();
-      if (res.error && res.error.message?.includes('column')) {
+      if (res.error && isMissingColumnError(res.error)) {
+        res = await supabase.from('settings').insert(midPayload).select().single();
+      }
+      if (res.error && isMissingColumnError(res.error)) {
         res = await supabase.from('settings').insert(basePayload).select().single();
       }
       if (res.error) {
@@ -398,6 +520,7 @@ class DBService {
 
   // --- CALON FORMATUR ---
   async getFormaturs(): Promise<Formatur[]> {
+    const localOrtomMap = getLocalFormaturOrtomMap();
     try {
       const { data, error } = await supabase
         .from('formaturs')
@@ -405,8 +528,18 @@ class DBService {
         .order('number', { ascending: true });
       if (!error && data) {
         this.isSupabaseReady = true;
-        safeSetItem(LOCAL_STORAGE_KEYS.FORMATURS, JSON.stringify(data));
-        return data;
+        const mapped = sortFormatursByOrtomAndNumber(
+          data.map((f: any) => {
+            const decoded = decodeDbFormatur(f.number, f.ortom ?? localOrtomMap[f.id]);
+            return {
+              ...f,
+              number: decoded.number,
+              ortom: decoded.ortom,
+            };
+          })
+        );
+        safeSetItem(LOCAL_STORAGE_KEYS.FORMATURS, JSON.stringify(mapped));
+        return mapped;
       }
     } catch (e) {
       console.warn('Fallback to local formaturs:', e);
@@ -415,17 +548,81 @@ class DBService {
     const cached = localStorage.getItem(LOCAL_STORAGE_KEYS.FORMATURS);
     if (cached) {
       try {
-        return JSON.parse(cached);
+        const list: Formatur[] = JSON.parse(cached);
+        return sortFormatursByOrtomAndNumber(
+          list.map((f) => {
+            const decoded = decodeDbFormatur(f.number, f.ortom ?? localOrtomMap[f.id]);
+            return {
+              ...f,
+              number: decoded.number,
+              ortom: decoded.ortom,
+            };
+          })
+        );
       } catch {}
     }
     localStorage.setItem(LOCAL_STORAGE_KEYS.FORMATURS, JSON.stringify(INITIAL_FORMATURS));
     return [...INITIAL_FORMATURS];
   }
 
+  private async insertFormaturWithColumnFallback(payload: Record<string, any>) {
+    let res = await supabase.from('formaturs').insert(payload).select().single();
+    if (res.error && isMissingColumnError(res.error)) {
+      const { photo_position: _pos, photo_scale: _scale, ...withoutPhotoMeta } = payload;
+      res = await supabase.from('formaturs').insert(withoutPhotoMeta).select().single();
+    }
+    if (res.error && isMissingColumnError(res.error)) {
+      const { ortom: _o, photo_position: _pos, photo_scale: _scale, ...basePayload } = payload;
+      res = await supabase.from('formaturs').insert(basePayload).select().single();
+    }
+    return res;
+  }
+
+  private async updateFormaturWithColumnFallback(id: string, supabaseColumns: Record<string, any>) {
+    let { error } = await supabase.from('formaturs').update(supabaseColumns).eq('id', id);
+    if (error && isMissingColumnError(error)) {
+      const { photo_position: _pos, photo_scale: _scale, ...withoutPhotoMeta } = supabaseColumns;
+      if (Object.keys(withoutPhotoMeta).length > 0) {
+        ({ error } = await supabase.from('formaturs').update(withoutPhotoMeta).eq('id', id));
+      } else {
+        error = null;
+      }
+    }
+    if (error && isMissingColumnError(error)) {
+      const {
+        ortom: _o,
+        photo_position: _pos,
+        photo_scale: _scale,
+        ...baseColumns
+      } = supabaseColumns;
+      if (Object.keys(baseColumns).length > 0) {
+        ({ error } = await supabase.from('formaturs').update(baseColumns).eq('id', id));
+      } else {
+        error = null;
+      }
+    }
+    return error;
+  }
+
   async createFormatur(item: Omit<Formatur, 'id' | 'votes_count' | 'created_at'>): Promise<Formatur> {
+    const ortom = normalizeOrtom(item.ortom);
+    const displayNumber = Math.max(1, Math.floor(Number(item.number) || 1));
+
+    // Validasi duplikat hanya dalam Ortom yang sama
+    const existingFormaturs = await this.getFormaturs();
+    const duplicateInOrtom = existingFormaturs.find(
+      (f) => getFormaturOrtom(f) === ortom && Number(f.number) === displayNumber
+    );
+    if (duplicateInOrtom) {
+      throw new Error(
+        `Nomor urut ${displayNumber} sudah digunakan oleh "${duplicateInOrtom.name}" pada Ortom ${ORTOM_META[ortom].name}.`
+      );
+    }
+
     const payload = {
-      number: Number(item.number),
+      number: displayNumber,
       name: item.name.trim(),
+      ortom,
       photo_url: item.photo_url || '',
       photo_position: item.photo_position || '50% 20%',
       photo_scale: item.photo_scale || 1.0,
@@ -435,18 +632,30 @@ class DBService {
       votes_count: 0,
     };
 
-    let res = await supabase.from('formaturs').insert(payload).select().single();
-    if (res.error && res.error.message?.includes('column')) {
-      const { photo_position: _pos, photo_scale: _scale, ...fallbackPayload } = payload;
-      res = await supabase.from('formaturs').insert(fallbackPayload).select().single();
+    let res = await this.insertFormaturWithColumnFallback(payload);
+
+    // Jika Supabase masih memakai constraint UNIQUE(number) tunggal (code 23505),
+    // gunakan encoding nomor unik lintas-ortom agar bisa langsung disimpan tanpa error.
+    if (res.error && isUniqueViolationError(res.error)) {
+      const { data: rawRows } = await supabase.from('formaturs').select('number');
+      const usedRawNumbers = new Set((rawRows || []).map((r: any) => Number(r.number)));
+      const fallbackDbNumber = encodeFallbackDbNumber(ortom, displayNumber, usedRawNumbers);
+      res = await this.insertFormaturWithColumnFallback({
+        ...payload,
+        number: fallbackDbNumber,
+      });
     }
 
     if (res.error) {
       throw new Error(formatSupabaseError(res.error, 'formaturs'));
     }
 
+    if (res.data?.id) {
+      setLocalFormaturOrtom(res.data.id, ortom);
+    }
+
     this.isSupabaseReady = true;
-    return res.data;
+    return { ...res.data, number: displayNumber, ortom };
   }
 
   async updateFormatur(id: string, updates: Partial<Formatur>): Promise<void> {
@@ -454,15 +663,63 @@ class DBService {
       throw new Error('ID formatur belum tersinkron dengan Supabase. Silakan muat ulang halaman.');
     }
 
+    const existingFormaturs = await this.getFormaturs();
+    const currentItem = existingFormaturs.find((f) => f.id === id);
+    const nextOrtom =
+      updates.ortom !== undefined
+        ? normalizeOrtom(updates.ortom)
+        : currentItem
+        ? getFormaturOrtom(currentItem)
+        : 'IPM';
+    const nextDisplayNumber =
+      updates.number !== undefined
+        ? Math.max(1, Math.floor(Number(updates.number) || 1))
+        : currentItem?.number;
+
+    if (nextDisplayNumber !== undefined) {
+      const duplicateInOrtom = existingFormaturs.find(
+        (f) =>
+          f.id !== id &&
+          getFormaturOrtom(f) === nextOrtom &&
+          Number(f.number) === nextDisplayNumber
+      );
+      if (duplicateInOrtom) {
+        throw new Error(
+          `Nomor urut ${nextDisplayNumber} sudah digunakan oleh "${duplicateInOrtom.name}" pada Ortom ${ORTOM_META[nextOrtom].name}.`
+        );
+      }
+    }
+
     const { id: _id, created_at: _ca, ...supabaseColumns } = updates as any;
-    let { error } = await supabase.from('formaturs').update(supabaseColumns).eq('id', id);
-    if (error && error.message?.includes('column')) {
-      const { photo_position: _pos, photo_scale: _scale, ...fallbackColumns } = supabaseColumns;
-      ({ error } = await supabase.from('formaturs').update(fallbackColumns).eq('id', id));
+    if (updates.ortom !== undefined) {
+      supabaseColumns.ortom = nextOrtom;
+    }
+    if (updates.number !== undefined && nextDisplayNumber !== undefined) {
+      supabaseColumns.number = nextDisplayNumber;
+    }
+
+    let error = await this.updateFormaturWithColumnFallback(id, supabaseColumns);
+
+    if (error && isUniqueViolationError(error) && nextDisplayNumber !== undefined) {
+      const { data: rawRows } = await supabase.from('formaturs').select('id, number');
+      const usedRawNumbers = new Set(
+        (rawRows || [])
+          .filter((r: any) => r.id !== id)
+          .map((r: any) => Number(r.number))
+      );
+      const fallbackDbNumber = encodeFallbackDbNumber(nextOrtom, nextDisplayNumber, usedRawNumbers);
+      error = await this.updateFormaturWithColumnFallback(id, {
+        ...supabaseColumns,
+        number: fallbackDbNumber,
+      });
     }
 
     if (error) {
       throw new Error(formatSupabaseError(error, 'formaturs'));
+    }
+
+    if (updates.ortom !== undefined) {
+      setLocalFormaturOrtom(id, nextOrtom);
     }
 
     this.isSupabaseReady = true;
@@ -477,6 +734,7 @@ class DBService {
       this.isSupabaseReady = true;
     }
 
+    removeLocalFormaturOrtom(id);
     const list = await this.getFormaturs();
     const filtered = list.filter((f) => f.id !== id);
     safeSetItem(LOCAL_STORAGE_KEYS.FORMATURS, JSON.stringify(filtered));
@@ -649,8 +907,18 @@ class DBService {
 
       if (!votersRes.error && !formatursRes.error && !votesRes.error && formatursRes.data) {
         this.isSupabaseReady = true;
+        const localOrtomMap = getLocalFormaturOrtomMap();
         const supaVoters = votersRes.data || [];
-        const supaFormaturs: Formatur[] = formatursRes.data || [];
+        const supaFormaturs: Formatur[] = sortFormatursByOrtomAndNumber(
+          (formatursRes.data || []).map((f: any) => {
+            const decoded = decodeDbFormatur(f.number, f.ortom ?? localOrtomMap[f.id]);
+            return {
+              ...f,
+              number: decoded.number,
+              ortom: decoded.ortom,
+            };
+          })
+        );
         let supaVotes = votesRes.data || [];
 
         const votedCount = supaVoters.filter((v: any) => v.has_voted).length;
@@ -968,43 +1236,74 @@ class DBService {
   }
 
   /**
-   * Cast Vote (Memilih 7 Formatur)
-   * Enforces single-vote validation at database & atomic service level
+   * Cast Vote (Mendukung pemilihan berjenjang per Ortom: IPM -> HW -> TS)
+   * Enforces per-Ortom quota & single-vote validation at service and database level
    */
   async submitVote(voterId: string, formaturIds: string[]): Promise<{ success: boolean; message: string }> {
-    const settings = await this.getSettings();
-    const requiredChoices = settings.max_formatur_choices || 7;
+    const [settings, formaturs] = await Promise.all([this.getSettings(), this.getFormaturs()]);
+    const activeOrtoms = getActiveOrtoms(formaturs);
+    const formaturMap = new Map(formaturs.map((f) => [f.id, f]));
+    const uniqueIds = Array.from(new Set(formaturIds));
 
-    if (formaturIds.length !== requiredChoices) {
+    if (uniqueIds.length !== formaturIds.length) {
       return {
         success: false,
-        message: `Anda harus memilih tepat ${requiredChoices} calon formatur!`,
+        message: 'Pilihan calon formatur tidak boleh duplikat!',
+      };
+    }
+
+    let totalRequired = 0;
+    for (const ortom of activeOrtoms) {
+      const req = getEffectiveRequiredChoicesForOrtom(formaturs, settings, ortom);
+      totalRequired += req;
+      const selectedForOrtom = uniqueIds.filter((id) => {
+        const cand = formaturMap.get(id);
+        return cand && getFormaturOrtom(cand) === ortom;
+      });
+      if (selectedForOrtom.length !== req) {
+        return {
+          success: false,
+          message: `Anda harus memilih tepat ${req} calon formatur untuk ${ORTOM_META[ortom].name}!`,
+        };
+      }
+    }
+
+    if (uniqueIds.length !== totalRequired) {
+      return {
+        success: false,
+        message: `Total formatur yang harus dipilih adalah ${totalRequired} calon!`,
       };
     }
 
     // Directly submit to Supabase when voterId is a Supabase UUID
     if (isValidUuid(voterId)) {
-      const { data, error } = await supabase.rpc('submit_ballot', {
-        p_voter_id: voterId,
-        p_formatur_ids: formaturIds,
-      });
+      const canUseLegacyRpc =
+        activeOrtoms.length === 1 &&
+        activeOrtoms[0] === 'IPM' &&
+        uniqueIds.length === (settings.max_formatur_choices || 7);
 
-      if (!error && data) {
-        this.isSupabaseReady = true;
-        if (data.success) {
-          return { success: true, message: data.message };
+      if (canUseLegacyRpc) {
+        const { data, error } = await supabase.rpc('submit_ballot', {
+          p_voter_id: voterId,
+          p_formatur_ids: uniqueIds,
+        });
+
+        if (!error && data) {
+          this.isSupabaseReady = true;
+          if (data.success) {
+            return { success: true, message: data.message };
+          }
+          return { success: false, message: data.message };
         }
-        return { success: false, message: data.message };
-      }
 
-      // Fallback to sequential Supabase inserts/updates only if RPC function is missing
-      const isMissingRpc =
-        error?.code === 'PGRST202' ||
-        error?.code === '42883' ||
-        error?.message?.toLowerCase().includes('could not find the function');
+        const isMissingRpc =
+          error?.code === 'PGRST202' ||
+          error?.code === '42883' ||
+          error?.message?.toLowerCase().includes('could not find the function');
 
-      if (!isMissingRpc && error) {
-        return { success: false, message: formatSupabaseError(error, 'votes') };
+        if (!isMissingRpc && error) {
+          return { success: false, message: formatSupabaseError(error, 'votes') };
+        }
       }
 
       const { data: voterCheck, error: checkErr } = await supabase

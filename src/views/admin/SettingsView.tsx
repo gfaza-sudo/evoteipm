@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { SQLGuideModal } from '../../components/common/SQLGuideModal';
 import { compressImageFile } from '../../lib/imageUtils';
+import { ORTOM_META } from '../../lib/ortomUtils';
 
 export const SettingsView: React.FC = () => {
   const { settings, updateSettings, dbStatus, refreshData } = useApp();
@@ -35,7 +36,11 @@ export const SettingsView: React.FC = () => {
   const [orgLogo, setOrgLogo] = useState(settings.org_logo);
   const [orgLogoAspect, setOrgLogoAspect] = useState<'rectangle' | 'square'>(settings.org_logo_aspect || 'rectangle');
   const [orgLogoFit, setOrgLogoFit] = useState<'contain' | 'cover'>(settings.org_logo_fit || 'contain');
-  const [maxChoices, setMaxChoices] = useState(settings.max_formatur_choices || 7);
+  const [maxChoicesIpm, setMaxChoicesIpm] = useState(
+    settings.max_formatur_choices_ipm ?? settings.max_formatur_choices ?? 7
+  );
+  const [maxChoicesHw, setMaxChoicesHw] = useState(settings.max_formatur_choices_hw ?? 5);
+  const [maxChoicesTs, setMaxChoicesTs] = useState(settings.max_formatur_choices_ts ?? 5);
 
   // Keep local form states in sync whenever settings change in context
   useEffect(() => {
@@ -44,7 +49,9 @@ export const SettingsView: React.FC = () => {
     setOrgLogo(settings.org_logo || '');
     setOrgLogoAspect(settings.org_logo_aspect || 'rectangle');
     setOrgLogoFit(settings.org_logo_fit || 'contain');
-    setMaxChoices(settings.max_formatur_choices || 7);
+    setMaxChoicesIpm(settings.max_formatur_choices_ipm ?? settings.max_formatur_choices ?? 7);
+    setMaxChoicesHw(settings.max_formatur_choices_hw ?? 5);
+    setMaxChoicesTs(settings.max_formatur_choices_ts ?? 5);
     setAdminUsername(settings.admin_username || 'admin');
   }, [settings]);
 
@@ -96,6 +103,10 @@ export const SettingsView: React.FC = () => {
     setErrorMsg('');
     setSaving(true);
 
+    const safeIpm = Math.max(1, Math.floor(Number(maxChoicesIpm) || 1));
+    const safeHw = Math.max(1, Math.floor(Number(maxChoicesHw) || 1));
+    const safeTs = Math.max(1, Math.floor(Number(maxChoicesTs) || 1));
+
     try {
       await updateSettings({
         org_name: orgName.trim(),
@@ -103,10 +114,13 @@ export const SettingsView: React.FC = () => {
         org_logo: orgLogo.trim(),
         org_logo_aspect: orgLogoAspect,
         org_logo_fit: orgLogoFit,
-        max_formatur_choices: Number(maxChoices),
+        max_formatur_choices: safeIpm,
+        max_formatur_choices_ipm: safeIpm,
+        max_formatur_choices_hw: safeHw,
+        max_formatur_choices_ts: safeTs,
       });
       await refreshData();
-      setSuccessMsg('Pengaturan identitas organisasi & logo berhasil diperbarui!');
+      setSuccessMsg('Pengaturan identitas organisasi & kuota formatur per Ortom berhasil diperbarui!');
       setTimeout(() => setSuccessMsg(''), 4000);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Gagal menyimpan pengaturan organisasi.');
@@ -439,21 +453,77 @@ export const SettingsView: React.FC = () => {
               </div>
             </div>
 
-            <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Jumlah Formatur yang Dipilih Setiap Pemilih
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={9}
-                required
-                value={maxChoices}
-                onChange={(e) => setMaxChoices(Number(e.target.value))}
-                className="w-full px-3 py-2 border border-slate-200 rounded-xl font-bold focus:outline-hidden focus:border-amber-500"
-              />
-              <p className="text-[11px] text-slate-400 mt-1">
-                Sesuai ketentuan Musyawarah IPM: memilih 7 dari 9 formatur.
+            <div className="space-y-2.5 pt-2 border-t border-slate-100">
+              <div className="flex items-center justify-between gap-2">
+                <label className="block font-semibold text-slate-700">
+                  Jumlah Formatur yang Dipilih Setiap Pemilih (Custom per Ortom)
+                </label>
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 border border-slate-200 shrink-0">
+                  IPM &rarr; HW &rarr; TS
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200">
+                  <label className="flex items-center justify-between text-[11px] font-bold text-amber-950 mb-1.5">
+                    <span>{ORTOM_META.IPM.shortName}</span>
+                    <span className="text-[10px] font-semibold text-amber-700">Tahap 1</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    required
+                    value={maxChoicesIpm}
+                    onChange={(e) => setMaxChoicesIpm(Number(e.target.value))}
+                    className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl font-bold text-slate-900 focus:outline-hidden focus:border-amber-500"
+                  />
+                  <span className="text-[10px] text-amber-800 block mt-1 truncate">
+                    {ORTOM_META.IPM.name}
+                  </span>
+                </div>
+
+                <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                  <label className="flex items-center justify-between text-[11px] font-bold text-emerald-950 mb-1.5">
+                    <span>{ORTOM_META.HW.shortName}</span>
+                    <span className="text-[10px] font-semibold text-emerald-700">Tahap 2</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    required
+                    value={maxChoicesHw}
+                    onChange={(e) => setMaxChoicesHw(Number(e.target.value))}
+                    className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl font-bold text-slate-900 focus:outline-hidden focus:border-emerald-500"
+                  />
+                  <span className="text-[10px] text-emerald-800 block mt-1 truncate">
+                    {ORTOM_META.HW.name}
+                  </span>
+                </div>
+
+                <div className="p-3 rounded-xl bg-rose-50/70 border border-rose-200">
+                  <label className="flex items-center justify-between text-[11px] font-bold text-rose-950 mb-1.5">
+                    <span>{ORTOM_META.TS.shortName}</span>
+                    <span className="text-[10px] font-semibold text-rose-700">Tahap 3</span>
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    required
+                    value={maxChoicesTs}
+                    onChange={(e) => setMaxChoicesTs(Number(e.target.value))}
+                    className="w-full px-3 py-2 bg-white border border-rose-300 rounded-xl font-bold text-slate-900 focus:outline-hidden focus:border-rose-500"
+                  />
+                  <span className="text-[10px] text-rose-800 block mt-1 truncate">
+                    {ORTOM_META.TS.name}
+                  </span>
+                </div>
+              </div>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                Pemilih akan memilih berurutan mulai dari <strong>IPM ({maxChoicesIpm} orang)</strong> &rarr; <strong>Hizbul Wathan ({maxChoicesHw} orang)</strong> &rarr; <strong>Tapak Suci ({maxChoicesTs} orang)</strong>. Tahap Ortom yang belum memiliki calon akan dilewati otomatis.
               </p>
             </div>
 

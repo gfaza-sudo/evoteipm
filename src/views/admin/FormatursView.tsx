@@ -1,7 +1,14 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { dbService } from '../../lib/dbService';
-import { Formatur } from '../../types';
+import { Formatur, OrtomType } from '../../types';
+import {
+  ORTOM_META,
+  ORTOM_ORDER,
+  getFormaturOrtom,
+  getOrtomChoiceLimit,
+  sortFormatursByOrtomAndNumber,
+} from '../../lib/ortomUtils';
 import {
   Award,
   Plus,
@@ -31,6 +38,7 @@ import { compressImageFile, formatFileSize } from '../../lib/imageUtils';
 export const FormatursView: React.FC = () => {
   const { formaturs, refreshData, settings, setAdminActiveTab } = useApp();
   const [searchTerm, setSearchTerm] = useState('');
+  const [activeOrtomFilter, setActiveOrtomFilter] = useState<'ALL' | OrtomType>('ALL');
   const [modalOpen, setModalOpen] = useState(false);
   const [viewDetailItem, setViewDetailItem] = useState<Formatur | null>(null);
   const [editingItem, setEditingItem] = useState<Formatur | null>(null);
@@ -49,6 +57,7 @@ export const FormatursView: React.FC = () => {
   // Form states for Add / Edit
   const [formNumber, setFormNumber] = useState<number>(1);
   const [formName, setFormName] = useState('');
+  const [formOrtom, setFormOrtom] = useState<OrtomType>('IPM');
   const [formPhotoUrl, setFormPhotoUrl] = useState('');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [photoUploadSuccess, setPhotoUploadSuccess] = useState('');
@@ -74,15 +83,18 @@ export const FormatursView: React.FC = () => {
     return { x: 50, y: 20 };
   };
 
-  // Suggested next number
-  const getNextNumber = () => {
-    if (formaturs.length === 0) return 1;
-    return Math.max(...formaturs.map((f) => f.number)) + 1;
+  // Suggested next number per Ortom (IPM 1.., HW 1.., TS 1..)
+  const getNextNumberForOrtom = (ortom: OrtomType) => {
+    const candidates = formaturs.filter((f) => getFormaturOrtom(f) === ortom);
+    if (candidates.length === 0) return 1;
+    return Math.max(...candidates.map((f) => f.number)) + 1;
   };
 
   const openAddModal = () => {
+    const defaultOrtom: OrtomType = activeOrtomFilter === 'ALL' ? 'IPM' : activeOrtomFilter;
     setEditingItem(null);
-    setFormNumber(getNextNumber());
+    setFormOrtom(defaultOrtom);
+    setFormNumber(getNextNumberForOrtom(defaultOrtom));
     setFormName('');
     setFormPhotoUrl('https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=500&auto=format&fit=crop&q=80');
     setFormPosX(50);
@@ -102,6 +114,7 @@ export const FormatursView: React.FC = () => {
     setEditingItem(item);
     setFormNumber(item.number);
     setFormName(item.name);
+    setFormOrtom(getFormaturOrtom(item));
     setFormPhotoUrl(item.photo_url || '');
     const { x, y } = parsePos(item.photo_position);
     setFormPosX(x);
@@ -198,6 +211,20 @@ export const FormatursView: React.FC = () => {
       return;
     }
 
+    const safeNumber = Math.max(1, Math.floor(Number(formNumber) || 1));
+    const duplicateInSameOrtom = formaturs.find(
+      (f) =>
+        f.id !== editingItem?.id &&
+        getFormaturOrtom(f) === formOrtom &&
+        Number(f.number) === safeNumber
+    );
+    if (duplicateInSameOrtom) {
+      setErrorMsg(
+        `Nomor urut ${safeNumber} sudah digunakan oleh "${duplicateInSameOrtom.name}" pada Ortom ${ORTOM_META[formOrtom].name}.`
+      );
+      return;
+    }
+
     setSubmitting(true);
     try {
       const posString = `${formPosX}% ${formPosY}%`;
@@ -205,6 +232,7 @@ export const FormatursView: React.FC = () => {
         await dbService.updateFormatur(editingItem.id, {
           number: Number(formNumber),
           name: formName.trim(),
+          ortom: formOrtom,
           photo_url: formPhotoUrl.trim(),
           photo_position: posString,
           photo_scale: Number(formScale),
@@ -216,6 +244,7 @@ export const FormatursView: React.FC = () => {
         await dbService.createFormatur({
           number: Number(formNumber),
           name: formName.trim(),
+          ortom: formOrtom,
           photo_url: formPhotoUrl.trim(),
           photo_position: posString,
           photo_scale: Number(formScale),
@@ -250,12 +279,24 @@ export const FormatursView: React.FC = () => {
     }
   };
 
-  const filteredFormaturs = formaturs.filter(
-    (f) =>
-      f.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      String(f.number).includes(searchTerm) ||
-      f.vision.toLowerCase().includes(searchTerm.toLowerCase())
+  const filteredFormaturs = sortFormatursByOrtomAndNumber(
+    formaturs.filter((f) => {
+      const matchesOrtom = activeOrtomFilter === 'ALL' || getFormaturOrtom(f) === activeOrtomFilter;
+      const q = searchTerm.toLowerCase();
+      const matchesSearch =
+        f.name.toLowerCase().includes(q) ||
+        String(f.number).includes(searchTerm) ||
+        f.vision.toLowerCase().includes(q) ||
+        ORTOM_META[getFormaturOrtom(f)].name.toLowerCase().includes(q);
+      return matchesOrtom && matchesSearch;
+    })
   );
+
+  const ortomCounts: Record<OrtomType, number> = {
+    IPM: formaturs.filter((f) => getFormaturOrtom(f) === 'IPM').length,
+    HW: formaturs.filter((f) => getFormaturOrtom(f) === 'HW').length,
+    TS: formaturs.filter((f) => getFormaturOrtom(f) === 'TS').length,
+  };
 
   return (
     <div className="space-y-6">
@@ -270,9 +311,14 @@ export const FormatursView: React.FC = () => {
             <span>
               Total <span className="font-semibold text-slate-800">{formaturs.length}</span> Calon Formatur
             </span>
-            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-200/80 font-medium text-[11px]">
-              ({settings.max_formatur_choices} akan dipilih oleh pemilih)
-            </span>
+            {ORTOM_ORDER.map((ortom) => (
+              <span
+                key={ortom}
+                className={`inline-flex items-center px-2 py-0.5 rounded-md border font-semibold text-[11px] ${ORTOM_META[ortom].badgeClass}`}
+              >
+                {ortom}: {ortomCounts[ortom]} calon (pilih {getOrtomChoiceLimit(settings, ortom)})
+              </span>
+            ))}
           </p>
         </div>
 
@@ -343,26 +389,96 @@ export const FormatursView: React.FC = () => {
         </div>
       )}
 
-      {/* Search Bar */}
-      <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs flex items-center justify-between gap-4">
-        <div className="relative w-full sm:w-80">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            placeholder="Cari nomor urut, nama, visi formatur..."
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
-          />
+      {/* Ortom Filter Tabs + Search Bar */}
+      <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveOrtomFilter('ALL')}
+              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
+                activeOrtomFilter === 'ALL'
+                  ? 'bg-slate-900 text-amber-400 border-slate-900 shadow-xs'
+                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              Semua Ortom ({formaturs.length})
+            </button>
+            {ORTOM_ORDER.map((ortom) => {
+              const meta = ORTOM_META[ortom];
+              const isActive = activeOrtomFilter === ortom;
+              return (
+                <button
+                  key={ortom}
+                  type="button"
+                  onClick={() => setActiveOrtomFilter(ortom)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 ${
+                    isActive
+                      ? meta.activeTabClass
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <span>{meta.name}</span>
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold ${
+                      isActive ? 'bg-black/15' : 'bg-slate-200/80 text-slate-700'
+                    }`}
+                  >
+                    {ortomCounts[ortom]}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <span className="text-[11px] text-slate-500">
+            Urutan bilik suara: <strong>IPM &rarr; HW &rarr; TS</strong>
+          </span>
         </div>
-        <div className="text-xs text-slate-500 font-medium">
-          Menampilkan <strong className="text-slate-800">{filteredFormaturs.length}</strong> Formatur
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="relative w-full sm:w-80">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              placeholder="Cari nomor urut, nama, ortom, visi..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-9 pr-4 py-2 text-xs rounded-xl border border-slate-200 focus:outline-hidden focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
+            />
+          </div>
+          <div className="text-xs text-slate-500 font-medium">
+            Menampilkan <strong className="text-slate-800">{filteredFormaturs.length}</strong> Formatur
+          </div>
         </div>
       </div>
 
-      {/* Grid of Candidate Cards */}
+      {/* Empty Ortom State */}
+      {filteredFormaturs.length === 0 ? (
+        <div className="bg-white rounded-3xl border border-dashed border-slate-300 p-10 text-center space-y-3">
+          <Award className="w-10 h-10 text-slate-300 mx-auto" />
+          <div>
+            <h3 className="text-sm font-bold text-slate-800">
+              Belum ada Calon Formatur{activeOrtomFilter !== 'ALL' ? ` untuk ${ORTOM_META[activeOrtomFilter].name}` : ''}
+            </h3>
+            <p className="text-xs text-slate-500 mt-1">
+              Klik tombol "Tambah Calon Formatur" untuk menambahkan kandidat di ortom ini.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold rounded-xl text-xs transition-colors shadow-xs"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Tambah Calon {activeOrtomFilter !== 'ALL' ? activeOrtomFilter : 'Formatur'}</span>
+          </button>
+        </div>
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {filteredFormaturs.map((item) => (
+        {filteredFormaturs.map((item) => {
+          const itemOrtom = getFormaturOrtom(item);
+          const ortomMeta = ORTOM_META[itemOrtom];
+          return (
           <div
             key={item.id}
             className="bg-white rounded-3xl border border-slate-200/80 overflow-hidden shadow-xs hover:shadow-md hover:border-amber-300 transition-all flex flex-col justify-between"
@@ -383,9 +499,16 @@ export const FormatursView: React.FC = () => {
               />
               <div className="absolute inset-0 bg-gradient-to-t from-slate-950/85 via-slate-950/20 to-transparent pointer-events-none" />
 
-              {/* Number Urut Badge */}
-              <div className="absolute top-3 left-3 w-10 h-10 rounded-2xl bg-amber-500 text-slate-950 font-black flex items-center justify-center text-base shadow-md">
-                {String(item.number).padStart(2, '0')}
+              {/* Number Urut & Ortom Badge */}
+              <div className="absolute top-3 left-3 flex items-center gap-2">
+                <div className="w-10 h-10 rounded-2xl bg-amber-500 text-slate-950 font-black flex items-center justify-center text-base shadow-md">
+                  {String(item.number).padStart(2, '0')}
+                </div>
+                <span
+                  className={`px-2.5 py-1 rounded-xl text-[11px] font-extrabold border shadow-sm ${ortomMeta.badgeClass}`}
+                >
+                  {ortomMeta.shortName}
+                </span>
               </div>
 
               {/* Quick Adjust Photo Button over image */}
@@ -410,7 +533,7 @@ export const FormatursView: React.FC = () => {
                   {item.name}
                 </h3>
                 <p className="text-[11px] text-amber-300 font-medium line-clamp-1">
-                  {item.bio || 'Calon Formatur IPM'}
+                  {item.bio || `Calon Formatur ${ortomMeta.name}`}
                 </p>
               </div>
             </div>
@@ -468,8 +591,10 @@ export const FormatursView: React.FC = () => {
               </div>
             </div>
           </div>
-        ))}
+          );
+        })}
       </div>
+      )}
 
       {/* Bottom Exit Bar */}
       <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 bg-white rounded-2xl border border-slate-200/80 shadow-xs">
@@ -777,6 +902,44 @@ export const FormatursView: React.FC = () => {
                 </div>
               )}
 
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1.5">
+                  Organisasi Otonom (Ortom) <span className="text-rose-500">*</span>
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {ORTOM_ORDER.map((ortom) => {
+                    const meta = ORTOM_META[ortom];
+                    const selected = formOrtom === ortom;
+                    return (
+                      <button
+                        key={ortom}
+                        type="button"
+                        onClick={() => {
+                          setFormOrtom(ortom);
+                          if (!editingItem) {
+                            setFormNumber(getNextNumberForOrtom(ortom));
+                          }
+                        }}
+                        className={`p-2.5 rounded-xl border text-left transition-all ${
+                          selected
+                            ? `${meta.activeTabClass} ring-2 ring-offset-1 ring-slate-900/10`
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span className="block font-extrabold text-xs">{meta.shortName}</span>
+                        <span
+                          className={`block text-[10px] leading-tight mt-0.5 line-clamp-1 ${
+                            selected ? 'opacity-90' : 'text-slate-500'
+                          }`}
+                        >
+                          {meta.name}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">
@@ -1026,7 +1189,18 @@ export const FormatursView: React.FC = () => {
                 <span className="w-7 h-7 rounded-lg bg-amber-500 text-slate-950 font-bold flex items-center justify-center text-xs">
                   {viewDetailItem.number}
                 </span>
-                <h3 className="font-bold text-slate-900 text-sm">{viewDetailItem.name}</h3>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="font-bold text-slate-900 text-sm">{viewDetailItem.name}</h3>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                        ORTOM_META[getFormaturOrtom(viewDetailItem)].badgeClass
+                      }`}
+                    >
+                      {ORTOM_META[getFormaturOrtom(viewDetailItem)].shortName}
+                    </span>
+                  </div>
+                </div>
               </div>
               <button
                 type="button"

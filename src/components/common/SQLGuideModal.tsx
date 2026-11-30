@@ -30,11 +30,17 @@ CREATE TABLE IF NOT EXISTS public.settings (
     admin_username VARCHAR(100) NOT NULL DEFAULT 'admin',
     admin_password_hash TEXT NOT NULL DEFAULT '88c5ac40891d2b53180e83ad67104286465af8b548d681240487392da288d057',
     max_formatur_choices INT NOT NULL DEFAULT 7,
+    max_formatur_choices_ipm INT NOT NULL DEFAULT 7,
+    max_formatur_choices_hw INT NOT NULL DEFAULT 5,
+    max_formatur_choices_ts INT NOT NULL DEFAULT 5,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
 );
 
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS org_logo_aspect VARCHAR(20) NOT NULL DEFAULT 'rectangle';
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS org_logo_fit VARCHAR(20) NOT NULL DEFAULT 'contain';
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS max_formatur_choices_ipm INT NOT NULL DEFAULT 7;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS max_formatur_choices_hw INT NOT NULL DEFAULT 5;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS max_formatur_choices_ts INT NOT NULL DEFAULT 5;
 
 -- 2. ASAL PIMPINAN
 CREATE TABLE IF NOT EXISTS public.pimpinan_asal (
@@ -64,8 +70,9 @@ CREATE TABLE IF NOT EXISTS public.voters (
 -- 4. CALON FORMATUR
 CREATE TABLE IF NOT EXISTS public.formaturs (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    number INT UNIQUE NOT NULL,
+    number INT NOT NULL,
     name VARCHAR(255) NOT NULL,
+    ortom VARCHAR(10) NOT NULL DEFAULT 'IPM',
     photo_url TEXT,
     photo_position VARCHAR(50) DEFAULT '50% 20%',
     photo_scale DOUBLE PRECISION DEFAULT 1.0,
@@ -73,11 +80,22 @@ CREATE TABLE IF NOT EXISTS public.formaturs (
     mission TEXT NOT NULL,
     bio TEXT,
     votes_count INT NOT NULL DEFAULT 0,
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL,
+    CONSTRAINT formaturs_ortom_number_key UNIQUE (ortom, number)
 );
 
+ALTER TABLE public.formaturs ADD COLUMN IF NOT EXISTS ortom VARCHAR(10) NOT NULL DEFAULT 'IPM';
 ALTER TABLE public.formaturs ADD COLUMN IF NOT EXISTS photo_position VARCHAR(50) DEFAULT '50% 20%';
 ALTER TABLE public.formaturs ADD COLUMN IF NOT EXISTS photo_scale DOUBLE PRECISION DEFAULT 1.0;
+ALTER TABLE public.formaturs DROP CONSTRAINT IF EXISTS formaturs_number_key;
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint WHERE conname = 'formaturs_ortom_number_key'
+    ) THEN
+        ALTER TABLE public.formaturs ADD CONSTRAINT formaturs_ortom_number_key UNIQUE (ortom, number);
+    END IF;
+END $$;
 
 -- 5. KOTAK SUARA RAHASIA (SECRET BALLOT)
 -- Tidak menyimpan voter_id untuk menjaga kerahasiaan pilihan pemilih!

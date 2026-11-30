@@ -13,9 +13,10 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { SQLGuideModal } from '../../components/common/SQLGuideModal';
+import { getActiveOrtoms, getEffectiveRequiredChoicesForOrtom } from '../../lib/ortomUtils';
 
 export const DashboardView: React.FC = () => {
-  const { stats, settings, setAdminActiveTab, refreshData, dbStatus } = useApp();
+  const { stats, settings, formaturs, setAdminActiveTab, refreshData, dbStatus } = useApp();
   const [showSqlModal, setShowSqlModal] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -134,7 +135,11 @@ export const DashboardView: React.FC = () => {
             </div>
           </div>
           <div className="text-2xl sm:text-3xl font-extrabold text-slate-900">{stats?.totalFormaturs || 0}</div>
-          <p className="text-xs text-slate-500 mt-1">Dipilih {settings.max_formatur_choices} formatur</p>
+          <p className="text-xs text-slate-500 mt-1">
+            {getActiveOrtoms(formaturs)
+              .map((o) => `${o}: ${getEffectiveRequiredChoicesForOrtom(formaturs, settings, o)}`)
+              .join(' · ')}
+          </p>
         </div>
 
         {/* Persentase Partisipasi */}
@@ -258,9 +263,13 @@ export const DashboardView: React.FC = () => {
           </div>
 
           <div className="p-3.5 bg-slate-50 rounded-xl border border-slate-200 text-xs space-y-1.5">
-            <div className="flex justify-between text-slate-500">
+            <div className="flex justify-between text-slate-500 gap-2">
               <span>Metode Pemilihan:</span>
-              <span className="font-bold text-slate-800">{settings.max_formatur_choices} dari 9 Formatur</span>
+              <span className="font-bold text-slate-800 text-right">
+                {getActiveOrtoms(formaturs)
+                  .map((o) => `${o} (${getEffectiveRequiredChoicesForOrtom(formaturs, settings, o)})`)
+                  .join(' → ')}
+              </span>
             </div>
             <div className="flex justify-between text-slate-500">
               <span>Prinsip Keamanan:</span>

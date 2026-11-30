@@ -1,11 +1,18 @@
 import { jsPDF } from 'jspdf';
-import { Formatur, AppSettings, VoteStats } from '../types';
+import { Formatur, AppSettings, VoteStats, OrtomType } from '../types';
 import { getIpmLogoDataUrl, getBasmalahDataUrl } from './ipmAssets';
+import {
+  ORTOM_META,
+  getActiveOrtoms,
+  getEffectiveRequiredChoicesForOrtom,
+  getFormaturOrtom,
+} from './ortomUtils';
 
 export interface GeneratePdfOptions {
   formaturs: Formatur[];
   stats: VoteStats | null;
   settings: AppSettings;
+  ortom?: 'ALL' | OrtomType;
 }
 
 // Helper to convert number to Indonesian words
@@ -66,13 +73,30 @@ export const getCurrentIndonesianDate = () => {
  */
 export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => {
   try {
-    const { formaturs, stats, settings } = options;
+    const { formaturs, stats, settings, ortom = 'ALL' } = options;
     const dateInfo = getCurrentIndonesianDate();
-    const sortedFormaturs = [...formaturs].sort(
-      (a, b) => (b.votes_count || 0) - (a.votes_count || 0) || a.number - b.number
+
+    const activeOrtoms = getActiveOrtoms(formaturs);
+    const targetOrtoms: OrtomType[] =
+      ortom !== 'ALL' ? [ortom] : activeOrtoms;
+
+    const targetFormaturs = formaturs.filter((f) =>
+      targetOrtoms.includes(getFormaturOrtom(f))
     );
-    const totalVotesCast = sortedFormaturs.reduce((acc, f) => acc + (f.votes_count || 0), 0);
-    const requiredChoices = settings.max_formatur_choices || 7;
+    const totalVotesCast = targetFormaturs.reduce(
+      (acc, f) => acc + (f.votes_count || 0),
+      0
+    );
+
+    const totalRequiredChoices = targetOrtoms.reduce(
+      (sum, o) => sum + getEffectiveRequiredChoicesForOrtom(formaturs, settings, o),
+      0
+    );
+
+    const ortomSubjectText =
+      targetOrtoms.length === 1
+        ? ORTOM_META[targetOrtoms[0]].name
+        : targetOrtoms.map((o) => ORTOM_META[o].name).join(', ');
 
     // Dynamic period from settings
     const periodRaw = settings.org_period?.trim() || 'Periode 2026 - 2028';
@@ -80,7 +104,6 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
       ? periodRaw.toUpperCase()
       : `PERIODE ${periodRaw.toUpperCase()}`;
 
-    // Initialize standard ISO A4 document (210mm x 297mm)
     const doc = new jsPDF({
       orientation: 'portrait',
       unit: 'mm',
@@ -89,38 +112,32 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
       compress: true,
     });
 
-    // Explicitly set A4 document metadata & properties
     doc.setProperties({
-      title: 'Berita Acara Rekapitulasi Pemilihan Formatur - IPM Sepanjang',
+      title: `Berita Acara Rekapitulasi Pemilihan Formatur - ${ortomSubjectText}`,
       subject: `Musyawarah Cabang ${periodText} (Standar Kertas A4)`,
       author: 'Panitia Pemilihan Musyawarah Cabang IPM Sepanjang',
-      keywords: 'Berita Acara, Pemilihan Formatur, IPM Sepanjang, A4, SD Muhammadiyah 1 & 2 Taman',
+      keywords: 'Berita Acara, Pemilihan Formatur, IPM Sepanjang, Hizbul Wathan, Tapak Suci, A4, SD Muhammadiyah 1 & 2 Taman',
       creator: 'Panlih Musyawarah IPM Sepanjang',
     });
 
     const pageWidth = 210;
     const marginX = 16;
     const contentWidth = pageWidth - marginX * 2; // 178mm
+    const safeBottomY = 268;
 
-    // Generate crisp assets
     const logoDataUrl = getIpmLogoDataUrl();
     const basmalahDataUrl = getBasmalahDataUrl();
 
-    // =========================================================================
-    // HELPER: DRAW KOP SURAT
-    // =========================================================================
     const drawKopSurat = (yStart: number) => {
-      // Official IPM Shield Emblem (centered at top)
       if (logoDataUrl) {
         doc.addImage(logoDataUrl, 'PNG', pageWidth / 2 - 6.8, yStart, 13.6, 26.3);
       }
 
       let y = yStart + 29;
 
-      // Organization Header (Green)
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(13);
-      doc.setTextColor(0, 135, 68); // #008744
+      doc.setTextColor(0, 135, 68);
       doc.text('PIMPINAN CABANG', pageWidth / 2, y, { align: 'center' });
       y += 5.2;
       doc.text('IKATAN PELAJAR MUHAMMADIYAH', pageWidth / 2, y, { align: 'center' });
@@ -128,7 +145,6 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
       doc.text('SEPANJANG', pageWidth / 2, y, { align: 'center' });
       y += 3.0;
 
-      // Basmalah Calligraphy - Use HD Graphic (NO doc.text to avoid arabic glyph / code corruption!)
       if (basmalahDataUrl) {
         const basmalahW = 56;
         const basmalahH = 11;
@@ -150,10 +166,9 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
         y += 7.0;
       }
 
-      // Panlih Info (Black Bold) - Periode 2024 - 2026
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(10.5);
-      doc.setTextColor(15, 23, 42); // slate-900
+      doc.setTextColor(15, 23, 42);
       doc.text('PANITIA PEMILIHAN (PANLIH) MUSYAWARAH CABANG', pageWidth / 2, y, {
         align: 'center',
       });
@@ -161,7 +176,6 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
       doc.text(periodText, pageWidth / 2, y, { align: 'center' });
       y += 3.5;
 
-      // Thick divider line
       doc.setDrawColor(15, 23, 42);
       doc.setLineWidth(0.8);
       doc.line(marginX, y, marginX + contentWidth, y);
@@ -169,14 +183,11 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
       return y + 5.5;
     };
 
-    // =========================================================================
-    // HELPER: DRAW FOOTER (FULL WIDTH BALOK HIJAU DARI KIRI SAMPAI KANAN A4)
-    // =========================================================================
     const drawFooter = () => {
       const footerY = 277;
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8.5);
-      doc.setTextColor(0, 135, 68); // #008744
+      doc.setTextColor(0, 135, 68);
       doc.text(
         'Kompleks Masjid Al - Manar Jl. Raya Bebekan 6A',
         pageWidth / 2,
@@ -190,8 +201,7 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
         { align: 'center' }
       );
 
-      // Balok hijau di bagian footer buat full dari kanan sampai kiri kertas A4 (0 to 210mm)
-      doc.setFillColor(0, 153, 68); // #009944
+      doc.setFillColor(0, 153, 68);
       doc.rect(0, 287, 210, 10, 'F');
     };
 
@@ -200,7 +210,6 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
     // =========================================================================
     let cursorY = drawKopSurat(10);
 
-    // Document Title
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
     doc.setTextColor(15, 23, 42);
@@ -211,24 +220,36 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
       { align: 'center' }
     );
     cursorY += 4.5;
-    doc.text('CALON FORMATUR', pageWidth / 2, cursorY, { align: 'center' });
+    const titleSub =
+      targetOrtoms.length === 1
+        ? `CALON FORMATUR ${ORTOM_META[targetOrtoms[0]].name.toUpperCase()}`
+        : 'CALON FORMATUR ORTOM (IPM, HW, TAPAK SUCI)';
+    doc.text(titleSub, pageWidth / 2, cursorY, { align: 'center' });
     cursorY += 6.5;
 
-    // Redaksi Opening Paragraphs (Font Size 12)
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(11); // Set to crisp 11-12pt redaksi
+    doc.setFontSize(11);
     doc.setTextColor(30, 41, 59);
 
-    const para1 = `Pada hari ini, ${dateInfo.fullDateText}, bertempat di SD Muhammadiyah 1 & 2 Taman, Panitia Pemilihan (PANLIH) telah melaksanakan pemungutan dan penghitungan suara secara e-Voting pada agenda Pemilihan Calon Formatur Pimpinan Cabang Ikatan Pelajar Muhammadiyah Sepanjang untuk masa amanah ${periodText}.`;
+    const para1 = `Pada hari ini, ${dateInfo.fullDateText}, bertempat di SD Muhammadiyah 1 & 2 Taman, Panitia Pemilihan (PANLIH) telah melaksanakan pemungutan dan penghitungan suara secara e-Voting pada agenda Pemilihan Calon Formatur ${ortomSubjectText} untuk masa amanah ${periodText}.`;
     const splitPara1 = doc.splitTextToSize(para1, contentWidth);
     doc.text(splitPara1, marginX, cursorY);
     cursorY += splitPara1.length * 4.6 + 2.5;
 
-    const para2 = `Pelaksanaan pemilihan diselenggarakan secara Langsung, Umum, Bebas, Rahasia, Jujur, dan Adil (LUBER & JURDIL), dengan ketentuan setiap pemilih memiliki hak suara untuk memilih ${requiredChoices} (${getNumberInWords(
-      requiredChoices
-    )}) orang calon formatur dari total ${formaturs.length} (${getNumberInWords(
-      formaturs.length
-    )}) calon tetap formatur.`;
+    const quotaDetails = targetOrtoms
+      .map(
+        (o) =>
+          `${ORTOM_META[o].shortName}: ${getEffectiveRequiredChoicesForOrtom(formaturs, settings, o)} orang`
+      )
+      .join(', ');
+    const para2 =
+      targetOrtoms.length === 1
+        ? `Pelaksanaan pemilihan diselenggarakan secara Langsung, Umum, Bebas, Rahasia, Jujur, dan Adil (LUBER & JURDIL), dengan ketentuan setiap pemilih memiliki hak suara untuk memilih ${totalRequiredChoices} (${getNumberInWords(
+            totalRequiredChoices
+          )}) orang calon formatur dari total ${targetFormaturs.length} (${getNumberInWords(
+            targetFormaturs.length
+          )}) calon tetap formatur.`
+        : `Pelaksanaan pemilihan diselenggarakan secara Langsung, Umum, Bebas, Rahasia, Jujur, dan Adil (LUBER & JURDIL), dengan ketentuan kuota pilihan per ortom (${quotaDetails}) dari total ${targetFormaturs.length} calon tetap formatur.`;
     const splitPara2 = doc.splitTextToSize(para2, contentWidth);
     doc.text(splitPara2, marginX, cursorY);
     cursorY += splitPara2.length * 4.6 + 4.5;
@@ -240,13 +261,11 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
     doc.text('I. DATA REKAPITULASI PEMILIH & SUARA MASUK', marginX, cursorY);
     cursorY += 3.5;
 
-    // Table I: Columns: No (10mm), Uraian (98mm), Jumlah (40mm), Satuan (30mm) = 178mm
     const colI = { no: 10, uraian: 98, jumlah: 40, satuan: 30 };
     const rowHeightI = 5.2;
 
-    // Header Table I
-    doc.setFillColor(241, 245, 249); // slate-100
-    doc.setDrawColor(203, 213, 225); // slate-300
+    doc.setFillColor(241, 245, 249);
+    doc.setDrawColor(203, 213, 225);
     doc.setLineWidth(0.2);
     doc.rect(marginX, cursorY, contentWidth, rowHeightI, 'FD');
 
@@ -267,7 +286,6 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
       cursorY + 3.6,
       { align: 'center' }
     );
-
     cursorY += rowHeightI;
 
     const dataRekap = [
@@ -306,7 +324,7 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
 
     dataRekap.forEach((row) => {
       if (row.highlight) {
-        doc.setFillColor(254, 243, 199); // amber-100
+        doc.setFillColor(254, 243, 199);
         doc.rect(marginX, cursorY, contentWidth, rowHeightI, 'FD');
         doc.setFont('helvetica', 'bold');
         doc.setTextColor(15, 23, 42);
@@ -317,7 +335,6 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
         doc.setTextColor(30, 41, 59);
       }
 
-      // Vertical separators
       doc.line(marginX + colI.no, cursorY, marginX + colI.no, cursorY + rowHeightI);
       doc.line(
         marginX + colI.no + colI.uraian,
@@ -362,10 +379,8 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
       marginX,
       cursorY
     );
-    cursorY += 3.5;
+    cursorY += 4.0;
 
-    // Table II Columns:
-    // Rank (12mm), No. Urut (16mm), Nama (66mm), Suara (28mm), Persen (20mm), Status (36mm) = 178mm
     const colII = {
       rank: 12,
       noUrut: 16,
@@ -376,127 +391,35 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
     };
     const rowHeightII = 5.0;
 
-    // Header Table II
-    doc.setFillColor(241, 245, 249);
-    doc.rect(marginX, cursorY, contentWidth, rowHeightII, 'FD');
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
-    doc.setTextColor(15, 23, 42);
-    doc.text('Rank', marginX + colII.rank / 2, cursorY + 3.4, { align: 'center' });
-    doc.text(
-      'No. Urut',
-      marginX + colII.rank + colII.noUrut / 2,
-      cursorY + 3.4,
-      { align: 'center' }
-    );
-    doc.text(
-      'Nama Calon Formatur',
-      marginX + colII.rank + colII.noUrut + 3,
-      cursorY + 3.4
-    );
-    doc.text(
-      'Perolehan Suara',
-      marginX + colII.rank + colII.noUrut + colII.nama + colII.suara / 2,
-      cursorY + 3.4,
-      { align: 'center' }
-    );
-    doc.text(
-      'Persentase',
-      marginX +
-        colII.rank +
-        colII.noUrut +
-        colII.nama +
-        colII.suara +
-        colII.persen / 2,
-      cursorY + 3.4,
-      { align: 'center' }
-    );
-    doc.text(
-      'Status Penetapan',
-      marginX +
-        colII.rank +
-        colII.noUrut +
-        colII.nama +
-        colII.suara +
-        colII.persen +
-        colII.status / 2,
-      cursorY + 3.4,
-      { align: 'center' }
-    );
-
-    cursorY += rowHeightII;
-
-    // Rows Table II
-    sortedFormaturs.forEach((formatur, idx) => {
-      const isElected =
-        totalVotesCast > 0 &&
-        idx < requiredChoices &&
-        (formatur.votes_count || 0) > 0;
-      const percentage =
-        totalVotesCast > 0
-          ? ((formatur.votes_count / totalVotesCast) * 100).toFixed(1)
-          : '0.0';
-
-      if (isElected) {
-        doc.setFillColor(240, 253, 244); // light emerald-50
-      } else {
-        doc.setFillColor(255, 255, 255);
-      }
+    const drawTableIIHeader = () => {
+      doc.setFillColor(241, 245, 249);
+      doc.setDrawColor(203, 213, 225);
+      doc.setLineWidth(0.2);
       doc.rect(marginX, cursorY, contentWidth, rowHeightII, 'FD');
 
-      // Grid dividers
-      let xAcc = marginX;
-      xAcc += colII.rank;
-      doc.line(xAcc, cursorY, xAcc, cursorY + rowHeightII);
-      xAcc += colII.noUrut;
-      doc.line(xAcc, cursorY, xAcc, cursorY + rowHeightII);
-      xAcc += colII.nama;
-      doc.line(xAcc, cursorY, xAcc, cursorY + rowHeightII);
-      xAcc += colII.suara;
-      doc.line(xAcc, cursorY, xAcc, cursorY + rowHeightII);
-      xAcc += colII.persen;
-      doc.line(xAcc, cursorY, xAcc, cursorY + rowHeightII);
-
-      doc.setFont('helvetica', isElected ? 'bold' : 'normal');
+      doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
-      doc.setTextColor(
-        isElected ? 6 : 51,
-        isElected ? 95 : 65,
-        isElected ? 70 : 85
-      );
-
-      // Rank
-      doc.text(`#${idx + 1}`, marginX + colII.rank / 2, cursorY + 3.4, {
-        align: 'center',
-      });
-
-      // No. Urut
+      doc.setTextColor(15, 23, 42);
+      doc.text('Rank', marginX + colII.rank / 2, cursorY + 3.4, { align: 'center' });
       doc.text(
-        `[${String(formatur.number).padStart(2, '0')}]`,
+        'No. Urut',
         marginX + colII.rank + colII.noUrut / 2,
         cursorY + 3.4,
         { align: 'center' }
       );
-
-      // Name
       doc.text(
-        formatur.name,
+        'Nama Calon Formatur',
         marginX + colII.rank + colII.noUrut + 3,
         cursorY + 3.4
       );
-
-      // Suara
       doc.text(
-        `${formatur.votes_count} Suara`,
+        'Perolehan Suara',
         marginX + colII.rank + colII.noUrut + colII.nama + colII.suara / 2,
         cursorY + 3.4,
         { align: 'center' }
       );
-
-      // Persen
       doc.text(
-        `${percentage}%`,
+        'Persentase',
         marginX +
           colII.rank +
           colII.noUrut +
@@ -506,66 +429,200 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
         cursorY + 3.4,
         { align: 'center' }
       );
+      doc.text(
+        'Status Penetapan',
+        marginX +
+          colII.rank +
+          colII.noUrut +
+          colII.nama +
+          colII.suara +
+          colII.persen +
+          colII.status / 2,
+        cursorY + 3.4,
+        { align: 'center' }
+      );
+      cursorY += rowHeightII;
+    };
 
-      // Status
-      if (isElected) {
-        doc.setFont('helvetica', 'bold');
-        doc.setTextColor(4, 120, 87);
-        doc.text(
-          'TERPILIH (FORMATUR)',
-          marginX +
-            colII.rank +
-            colII.noUrut +
-            colII.nama +
-            colII.suara +
-            colII.persen +
-            colII.status / 2,
-          cursorY + 3.4,
-          { align: 'center' }
-        );
-      } else {
-        doc.setFont('helvetica', 'normal');
-        doc.setTextColor(148, 163, 184);
-        doc.text(
-          'Belum Terpilih',
-          marginX +
-            colII.rank +
-            colII.noUrut +
-            colII.nama +
-            colII.suara +
-            colII.persen +
-            colII.status / 2,
-          cursorY + 3.4,
-          { align: 'center' }
-        );
+    targetOrtoms.forEach((currentOrtom) => {
+      const ortomCandidates = formaturs
+        .filter((f) => getFormaturOrtom(f) === currentOrtom)
+        .sort((a, b) => (b.votes_count || 0) - (a.votes_count || 0) || a.number - b.number);
+      const ortomVotesTotal = ortomCandidates.reduce(
+        (acc, f) => acc + (f.votes_count || 0),
+        0
+      );
+      const ortomRequired = getEffectiveRequiredChoicesForOrtom(
+        formaturs,
+        settings,
+        currentOrtom
+      );
+
+      // Ensure space for subheading + header + at least 2 rows
+      if (cursorY + 20 > safeBottomY) {
+        drawFooter();
+        doc.addPage('a4', 'portrait');
+        cursorY = drawKopSurat(10);
       }
 
-      cursorY += rowHeightII;
+      if (targetOrtoms.length > 1) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        doc.setTextColor(15, 23, 42);
+        doc.text(
+          `${ORTOM_META[currentOrtom].name} (${ORTOM_META[currentOrtom].shortName}) — Kuorum ${ortomRequired} Formatur`,
+          marginX,
+          cursorY
+        );
+        cursorY += 3.5;
+      }
+
+      drawTableIIHeader();
+
+      ortomCandidates.forEach((formatur, idx) => {
+        if (cursorY + rowHeightII > safeBottomY) {
+          drawFooter();
+          doc.addPage('a4', 'portrait');
+          cursorY = drawKopSurat(10);
+          drawTableIIHeader();
+        }
+
+        const isElected =
+          ortomVotesTotal > 0 &&
+          idx < ortomRequired &&
+          (formatur.votes_count || 0) > 0;
+        const percentage =
+          ortomVotesTotal > 0
+            ? ((formatur.votes_count / ortomVotesTotal) * 100).toFixed(1)
+            : '0.0';
+
+        if (isElected) {
+          doc.setFillColor(240, 253, 244);
+        } else {
+          doc.setFillColor(255, 255, 255);
+        }
+        doc.setDrawColor(203, 213, 225);
+        doc.rect(marginX, cursorY, contentWidth, rowHeightII, 'FD');
+
+        let xAcc = marginX;
+        xAcc += colII.rank;
+        doc.line(xAcc, cursorY, xAcc, cursorY + rowHeightII);
+        xAcc += colII.noUrut;
+        doc.line(xAcc, cursorY, xAcc, cursorY + rowHeightII);
+        xAcc += colII.nama;
+        doc.line(xAcc, cursorY, xAcc, cursorY + rowHeightII);
+        xAcc += colII.suara;
+        doc.line(xAcc, cursorY, xAcc, cursorY + rowHeightII);
+        xAcc += colII.persen;
+        doc.line(xAcc, cursorY, xAcc, cursorY + rowHeightII);
+
+        doc.setFont('helvetica', isElected ? 'bold' : 'normal');
+        doc.setFontSize(8.5);
+        doc.setTextColor(
+          isElected ? 6 : 51,
+          isElected ? 95 : 65,
+          isElected ? 70 : 85
+        );
+
+        doc.text(`#${idx + 1}`, marginX + colII.rank / 2, cursorY + 3.4, {
+          align: 'center',
+        });
+
+        doc.text(
+          `[${String(formatur.number).padStart(2, '0')}]`,
+          marginX + colII.rank + colII.noUrut / 2,
+          cursorY + 3.4,
+          { align: 'center' }
+        );
+
+        doc.text(
+          formatur.name,
+          marginX + colII.rank + colII.noUrut + 3,
+          cursorY + 3.4
+        );
+
+        doc.text(
+          `${formatur.votes_count} Suara`,
+          marginX + colII.rank + colII.noUrut + colII.nama + colII.suara / 2,
+          cursorY + 3.4,
+          { align: 'center' }
+        );
+
+        doc.text(
+          `${percentage}%`,
+          marginX +
+            colII.rank +
+            colII.noUrut +
+            colII.nama +
+            colII.suara +
+            colII.persen / 2,
+          cursorY + 3.4,
+          { align: 'center' }
+        );
+
+        if (isElected) {
+          doc.setFont('helvetica', 'bold');
+          doc.setTextColor(4, 120, 87);
+          doc.text(
+            'TERPILIH (FORMATUR)',
+            marginX +
+              colII.rank +
+              colII.noUrut +
+              colII.nama +
+              colII.suara +
+              colII.persen +
+              colII.status / 2,
+            cursorY + 3.4,
+            { align: 'center' }
+          );
+        } else {
+          doc.setFont('helvetica', 'normal');
+          doc.setTextColor(148, 163, 184);
+          doc.text(
+            'Belum Terpilih',
+            marginX +
+              colII.rank +
+              colII.noUrut +
+              colII.nama +
+              colII.suara +
+              colII.persen +
+              colII.status / 2,
+            cursorY + 3.4,
+            { align: 'center' }
+          );
+        }
+
+        cursorY += rowHeightII;
+      });
+
+      cursorY += 4.5;
     });
 
     drawFooter();
 
     // =========================================================================
-    // PAGE 2: PENETAPAN & TANDA TANGAN PANLIH (STANDAR KERTAS A4)
+    // SIGNATURE PAGE: PENETAPAN & TANDA TANGAN PANLIH
     // =========================================================================
     doc.addPage('a4', 'portrait');
     let cursorY2 = drawKopSurat(10);
 
     cursorY2 += 6;
 
-    // Redaksi Penetapan (Font Size 12)
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(11.5);
     doc.setTextColor(15, 23, 42);
 
-    const paraPage2A = `Berdasarkan hasil perhitungan suara yang dihimpun secara sah melalui sistem e-Voting, Panitia Pemilihan menetapkan ${requiredChoices} (${getNumberInWords(
-      requiredChoices
-    )}) nama calon formatur dengan perolehan suara terbanyak (Peringkat 1 sampai dengan Peringkat ${requiredChoices}) secara resmi sebagai Anggota Formatur Terpilih Pimpinan Cabang Ikatan Pelajar Muhammadiyah Sepanjang ${periodText}.`;
+    const paraPage2A =
+      targetOrtoms.length === 1
+        ? `Berdasarkan hasil perhitungan suara yang dihimpun secara sah melalui sistem e-Voting, Panitia Pemilihan menetapkan ${totalRequiredChoices} (${getNumberInWords(
+            totalRequiredChoices
+          )}) nama calon formatur dengan perolehan suara terbanyak (Peringkat 1 sampai dengan Peringkat ${totalRequiredChoices}) secara resmi sebagai Anggota Formatur Terpilih ${ortomSubjectText} ${periodText}.`
+        : `Berdasarkan hasil perhitungan suara yang dihimpun secara sah melalui sistem e-Voting, Panitia Pemilihan menetapkan Anggota Formatur Terpilih untuk masing-masing Organisasi Otonom (${quotaDetails}) secara resmi untuk masa amanah ${periodText}.`;
     const splitPara2A = doc.splitTextToSize(paraPage2A, contentWidth);
     doc.text(splitPara2A, marginX, cursorY2);
     cursorY2 += splitPara2A.length * 5.0 + 4.5;
 
-    const paraPage2B = `Anggota Formatur Terpilih tersebut selanjutnya bertugas mengadakan Rapat Formatur untuk bermusyawarah dan menetapkan Ketua Umum beserta susunan personalia lengkap Pimpinan Cabang Ikatan Pelajar Muhammadiyah Sepanjang untuk masa amanah kepengurusan berikutnya.`;
+    const paraPage2B = `Anggota Formatur Terpilih tersebut selanjutnya bertugas mengadakan Rapat Formatur untuk bermusyawarah dan menetapkan Ketua Umum beserta susunan personalia lengkap untuk masa amanah kepengurusan berikutnya.`;
     const splitPara2B = doc.splitTextToSize(paraPage2B, contentWidth);
     doc.text(splitPara2B, marginX, cursorY2);
     cursorY2 += splitPara2B.length * 5.0 + 4.5;
@@ -575,7 +632,6 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
     doc.text(splitPara2C, marginX, cursorY2);
     cursorY2 += splitPara2C.length * 5.0 + 12;
 
-    // Ditetapkan di & Tanggal (Right aligned)
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(11);
     doc.setTextColor(30, 41, 59);
@@ -593,7 +649,6 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
     doc.text(dateInfo.fullDateText, dateBoxX + 27, cursorY2);
     cursorY2 += 16;
 
-    // Panitia Pemilihan Section
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
     doc.setTextColor(15, 23, 42);
@@ -605,7 +660,6 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
     );
     cursorY2 += 10;
 
-    // 3 Signatures: Ketua Panlih, Sekretaris Panlih, Saksi Pemilihan
     const colWidthSig = contentWidth / 3;
     const col1X = marginX + colWidthSig * 0.5;
     const col2X = marginX + colWidthSig * 1.5;
@@ -617,9 +671,8 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
     doc.text('Sekretaris Panlih,', col2X, cursorY2, { align: 'center' });
     doc.text('Saksi Pemilihan,', col3X, cursorY2, { align: 'center' });
 
-    cursorY2 += 28; // Space for signature
+    cursorY2 += 28;
 
-    // Signature lines (w=44mm each)
     const lineW = 44;
     doc.setDrawColor(15, 23, 42);
     doc.setLineWidth(0.4);
@@ -637,10 +690,8 @@ export const downloadBeritaAcaraPDF = (options: GeneratePdfOptions): boolean => 
 
     drawFooter();
 
-    // =========================================================================
-    // SAVE & DIRECT DOWNLOAD TRIGGER
-    // =========================================================================
-    const filename = `Berita_Acara_Pemilihan_Formatur_IPM_Sepanjang_${dateInfo.fileDateSuffix}.pdf`;
+    const ortomSuffix = ortom === 'ALL' ? 'Semua_Ortom' : ortom;
+    const filename = `Berita_Acara_Pemilihan_Formatur_${ortomSuffix}_Sepanjang_${dateInfo.fileDateSuffix}.pdf`;
     const blob = doc.output('blob');
     const blobUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
