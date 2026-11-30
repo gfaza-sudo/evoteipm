@@ -4,6 +4,7 @@ import { checkSupabaseStatus, formatSupabaseError, hashPassword, supabase } from
 import {
   ORTOM_META,
   decodeDbFormatur,
+  encodeDbNumberWithoutOrtomColumn,
   encodeFallbackDbNumber,
   getActiveOrtoms,
   getEffectiveRequiredChoicesForOrtom,
@@ -21,6 +22,12 @@ function isMissingColumnError(err: any): boolean {
   if (!err) return false;
   const msg = String(err.message || '').toLowerCase();
   return err.code === 'PGRST204' || err.code === '42703' || msg.includes('column') || msg.includes('schema cache');
+}
+
+function isMissingPhotoMetaColumnError(err: any): boolean {
+  if (!isMissingColumnError(err)) return false;
+  const msg = String(err.message || '').toLowerCase();
+  return msg.includes('photo_position') || msg.includes('photo_scale');
 }
 
 function isUniqueViolationError(err: any): boolean {
@@ -530,7 +537,7 @@ class DBService {
         this.isSupabaseReady = true;
         const mapped = sortFormatursByOrtomAndNumber(
           data.map((f: any) => {
-            const decoded = decodeDbFormatur(f.number, f.ortom ?? localOrtomMap[f.id]);
+            const decoded = decodeDbFormatur(f.number, f.ortom);
             return {
               ...f,
               number: decoded.number,
@@ -565,38 +572,21 @@ class DBService {
     return [...INITIAL_FORMATURS];
   }
 
-  private async insertFormaturWithColumnFallback(payload: Record<string, any>) {
+  private async tryInsertFormatur(payload: Record<string, any>) {
     let res = await supabase.from('formaturs').insert(payload).select().single();
-    if (res.error && isMissingColumnError(res.error)) {
+    if (res.error && isMissingPhotoMetaColumnError(res.error)) {
       const { photo_position: _pos, photo_scale: _scale, ...withoutPhotoMeta } = payload;
       res = await supabase.from('formaturs').insert(withoutPhotoMeta).select().single();
-    }
-    if (res.error && isMissingColumnError(res.error)) {
-      const { ortom: _o, photo_position: _pos, photo_scale: _scale, ...basePayload } = payload;
-      res = await supabase.from('formaturs').insert(basePayload).select().single();
     }
     return res;
   }
 
-  private async updateFormaturWithColumnFallback(id: string, supabaseColumns: Record<string, any>) {
+  private async tryUpdateFormatur(id: string, supabaseColumns: Record<string, any>) {
     let { error } = await supabase.from('formaturs').update(supabaseColumns).eq('id', id);
-    if (error && isMissingColumnError(error)) {
+    if (error && isMissingPhotoMetaColumnError(error)) {
       const { photo_position: _pos, photo_scale: _scale, ...withoutPhotoMeta } = supabaseColumns;
       if (Object.keys(withoutPhotoMeta).length > 0) {
         ({ error } = await supabase.from('formaturs').update(withoutPhotoMeta).eq('id', id));
-      } else {
-        error = null;
-      }
-    }
-    if (error && isMissingColumnError(error)) {
-      const {
-        ortom: _o,
-        photo_position: _pos,
-        photo_scale: _scale,
-        ...baseColumns
-      } = supabaseColumns;
-      if (Object.keys(baseColumns).length > 0) {
-        ({ error } = await supabase.from('formaturs').update(baseColumns).eq('id', id));
       } else {
         error = null;
       }
@@ -632,15 +622,26 @@ class DBService {
       votes_count: 0,
     };
 
-    let res = await this.insertFormaturWithColumnFallback(payload);
+    let res = await this.tryInsertFormatur(payload);
 
-    // Jika Supabase masih memakai constraint UNIQUE(number) tunggal (code 23505),
-    // gunakan encoding nomor unik lintas-ortom agar bisa langsung disimpan tanpa error.
-    if (res.error && isUniqueViolationError(res.error)) {
+    // Jika kolom `ortom` belum ada di Supabase, encode ortom ke kolom `number`
+    // (HW = 100000+n, TS = 200000+n, IPM = n atau 300000+n jika bentrok)
+    // agar seluruh perangkat pemilih membaca ortom yang sama persis.
+    if (res.error && isMissingColumnError(res.error)) {
+      const { data: rawRows } = await supabase.from('formaturs').select('number');
+      const usedRawNumbers = new Set((rawRows || []).map((r: any) => Number(r.number)));
+      const encodedNumber = encodeDbNumberWithoutOrtomColumn(ortom, displayNumber, usedRawNumbers);
+      const { ortom: _o, ...withoutOrtom } = payload;
+      res = await this.tryInsertFormatur({
+        ...withoutOrtom,
+        number: encodedNumber,
+      });
+    } else if (res.error && isUniqueViolationError(res.error)) {
+      // Kolom `ortom` ada, tetapi tabel masih memakai constraint UNIQUE(number) tunggal
       const { data: rawRows } = await supabase.from('formaturs').select('number');
       const usedRawNumbers = new Set((rawRows || []).map((r: any) => Number(r.number)));
       const fallbackDbNumber = encodeFallbackDbNumber(ortom, displayNumber, usedRawNumbers);
-      res = await this.insertFormaturWithColumnFallback({
+      res = await this.tryInsertFormatur({
         ...payload,
         number: fallbackDbNumber,
       });
@@ -694,13 +695,29 @@ class DBService {
     if (updates.ortom !== undefined) {
       supabaseColumns.ortom = nextOrtom;
     }
-    if (updates.number !== undefined && nextDisplayNumber !== undefined) {
+    if ((updates.number !== undefined || updates.ortom !== undefined) && nextDisplayNumber !== undefined) {
       supabaseColumns.number = nextDisplayNumber;
     }
 
-    let error = await this.updateFormaturWithColumnFallback(id, supabaseColumns);
+    let error = await this.tryUpdateFormatur(id, supabaseColumns);
 
-    if (error && isUniqueViolationError(error) && nextDisplayNumber !== undefined) {
+    if (error && isMissingColumnError(error)) {
+      const { ortom: _o, ...withoutOrtom } = supabaseColumns;
+      if ((updates.ortom !== undefined || updates.number !== undefined) && nextDisplayNumber !== undefined) {
+        const { data: rawRows } = await supabase.from('formaturs').select('id, number');
+        const usedRawNumbers = new Set(
+          (rawRows || [])
+            .filter((r: any) => r.id !== id)
+            .map((r: any) => Number(r.number))
+        );
+        withoutOrtom.number = encodeDbNumberWithoutOrtomColumn(nextOrtom, nextDisplayNumber, usedRawNumbers);
+      }
+      if (Object.keys(withoutOrtom).length > 0) {
+        error = await this.tryUpdateFormatur(id, withoutOrtom);
+      } else {
+        error = null;
+      }
+    } else if (error && isUniqueViolationError(error) && nextDisplayNumber !== undefined) {
       const { data: rawRows } = await supabase.from('formaturs').select('id, number');
       const usedRawNumbers = new Set(
         (rawRows || [])
@@ -708,7 +725,7 @@ class DBService {
           .map((r: any) => Number(r.number))
       );
       const fallbackDbNumber = encodeFallbackDbNumber(nextOrtom, nextDisplayNumber, usedRawNumbers);
-      error = await this.updateFormaturWithColumnFallback(id, {
+      error = await this.tryUpdateFormatur(id, {
         ...supabaseColumns,
         number: fallbackDbNumber,
       });
@@ -907,11 +924,10 @@ class DBService {
 
       if (!votersRes.error && !formatursRes.error && !votesRes.error && formatursRes.data) {
         this.isSupabaseReady = true;
-        const localOrtomMap = getLocalFormaturOrtomMap();
         const supaVoters = votersRes.data || [];
         const supaFormaturs: Formatur[] = sortFormatursByOrtomAndNumber(
           (formatursRes.data || []).map((f: any) => {
-            const decoded = decodeDbFormatur(f.number, f.ortom ?? localOrtomMap[f.id]);
+            const decoded = decodeDbFormatur(f.number, f.ortom);
             return {
               ...f,
               number: decoded.number,

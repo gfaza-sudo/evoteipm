@@ -119,19 +119,19 @@ export function decodeDbFormatur(
     if (mod >= 100000 && mod < 200000) {
       return {
         number: mod - 100000,
-        ortom: rawOrtom ? normalizeOrtom(rawOrtom) : 'HW',
+        ortom: 'HW',
       };
     }
     if (mod >= 200000 && mod < 300000) {
       return {
         number: mod - 200000,
-        ortom: rawOrtom ? normalizeOrtom(rawOrtom) : 'TS',
+        ortom: 'TS',
       };
     }
     if (mod >= 300000 && mod < 400000) {
       return {
         number: mod - 300000,
-        ortom: rawOrtom ? normalizeOrtom(rawOrtom) : 'IPM',
+        ortom: 'IPM',
       };
     }
   }
@@ -152,6 +152,18 @@ export function encodeFallbackDbNumber(
     candidate += 1000000;
   }
   return candidate;
+}
+
+export function encodeDbNumberWithoutOrtomColumn(
+  ortom: OrtomType,
+  displayNumber: number,
+  usedRawNumbers: Set<number>
+): number {
+  const safeNum = Math.max(1, Math.floor(displayNumber));
+  if (ortom === 'IPM' && !usedRawNumbers.has(safeNum)) {
+    return safeNum;
+  }
+  return encodeFallbackDbNumber(ortom, safeNum, usedRawNumbers);
 }
 
 export function sortFormatursByOrtomAndNumber(list: Formatur[]): Formatur[] {

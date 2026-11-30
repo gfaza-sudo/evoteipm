@@ -88,6 +88,9 @@ ALTER TABLE public.formaturs ADD COLUMN IF NOT EXISTS ortom VARCHAR(10) NOT NULL
 ALTER TABLE public.formaturs ADD COLUMN IF NOT EXISTS photo_position VARCHAR(50) DEFAULT '50% 20%';
 ALTER TABLE public.formaturs ADD COLUMN IF NOT EXISTS photo_scale DOUBLE PRECISION DEFAULT 1.0;
 ALTER TABLE public.formaturs DROP CONSTRAINT IF EXISTS formaturs_number_key;
+UPDATE public.formaturs SET ortom = 'HW', number = (number % 1000000) - 100000 WHERE number >= 100000 AND (number % 1000000) >= 100000 AND (number % 1000000) < 200000;
+UPDATE public.formaturs SET ortom = 'TS', number = (number % 1000000) - 200000 WHERE number >= 100000 AND (number % 1000000) >= 200000 AND (number % 1000000) < 300000;
+UPDATE public.formaturs SET ortom = 'IPM', number = (number % 1000000) - 300000 WHERE number >= 100000 AND (number % 1000000) >= 300000 AND (number % 1000000) < 400000;
 DO $$
 BEGIN
     IF NOT EXISTS (
