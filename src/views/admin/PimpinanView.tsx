@@ -481,7 +481,7 @@ export const PimpinanView: React.FC = () => {
                 <input
                   type="text"
                   required
-                  placeholder="Contoh: PC-KLJ atau PR-SMA"
+                  placeholder="Contoh: PRIPM-VOC"
                   value={formCode}
                   onChange={(e) => setFormCode(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-200 rounded-xl font-mono uppercase focus:outline-hidden focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
@@ -495,7 +495,7 @@ export const PimpinanView: React.FC = () => {
                 <input
                   type="text"
                   required
-                  placeholder="Contoh: PC IPM Klojen"
+                  placeholder="Contoh: PR IPM SMK Muhammadiyah 1 Taman"
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-hidden focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"

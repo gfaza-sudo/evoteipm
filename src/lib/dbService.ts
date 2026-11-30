@@ -551,6 +551,49 @@ class DBService {
     return data;
   }
 
+  async createVotersBulk(
+    items: Array<{
+      user_id: string;
+      name: string;
+      position: string;
+      pimpinan_id?: string;
+      passwordPlain: string;
+    }>
+  ): Promise<Voter[]> {
+    if (items.length === 0) return [];
+
+    const rows = await Promise.all(
+      items.map(async (item) => {
+        const pwdHash = await hashPassword(item.passwordPlain.trim() || 'pemilih123');
+        const cleanPimpinanId = isValidUuid(item.pimpinan_id) ? item.pimpinan_id : null;
+        return {
+          user_id: item.user_id.trim().toUpperCase(),
+          name: item.name.trim(),
+          position: item.position.trim() || 'Peserta Musyawarah',
+          pimpinan_id: cleanPimpinanId,
+          password_hash: pwdHash,
+          has_voted: false,
+        };
+      })
+    );
+
+    const inserted: Voter[] = [];
+    const chunkSize = 100;
+    for (let i = 0; i < rows.length; i += chunkSize) {
+      const chunk = rows.slice(i, i + chunkSize);
+      const { data, error } = await supabase.from('voters').insert(chunk).select();
+      if (error) {
+        throw new Error(formatSupabaseError(error, 'voters'));
+      }
+      if (data) {
+        inserted.push(...data);
+      }
+    }
+
+    this.isSupabaseReady = true;
+    return inserted;
+  }
+
   async updateVoter(
     id: string,
     updates: Partial<Voter> & { newPasswordPlain?: string }

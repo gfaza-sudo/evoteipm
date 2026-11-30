@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { dbService, formatPimpinanUserIdPrefix } from '../../lib/dbService';
 import { Voter } from '../../types';
+import { CsvVoterUploadModal } from '../../components/admin/CsvVoterUploadModal';
 import {
   Users,
   Plus,
@@ -24,6 +25,7 @@ import {
   ArrowDown,
   ChevronDown,
   Check,
+  Upload,
 } from 'lucide-react';
 
 type VoterSortOption =
@@ -115,6 +117,7 @@ export const VotersView: React.FC = () => {
   }, [sortMenuOpen]);
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<Voter | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [resetVoterId, setResetVoterId] = useState<string | null>(null);
@@ -131,7 +134,7 @@ export const VotersView: React.FC = () => {
   // Form states
   const [formUserId, setFormUserId] = useState('');
   const [formName, setFormName] = useState('');
-  const [formPosition, setFormPosition] = useState('Peserta Musyda');
+  const [formPosition, setFormPosition] = useState('');
   const [formPimpinanId, setFormPimpinanId] = useState('');
   const [formPassword, setFormPassword] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -141,7 +144,7 @@ export const VotersView: React.FC = () => {
     setEditingItem(null);
     setFormUserId(`IPM-${new Date().getFullYear()}-${String(voters.length + 1).padStart(3, '0')}`);
     setFormName('');
-    setFormPosition('Peserta Musyda');
+    setFormPosition('');
     setFormPimpinanId(pimpinanList[0]?.id || '');
     setFormPassword('pemilih123');
     setErrorMsg('');
@@ -472,6 +475,20 @@ export const VotersView: React.FC = () => {
             title="Edit dan sesuaikan jumlah serta pengaturan sample pemilih"
           >
             <span>Edit Sample</span>
+          </button>
+
+          {/* Tombol Upload File CSV */}
+          <button
+            type="button"
+            onClick={() => {
+              setBannerError('');
+              setCsvModalOpen(true);
+            }}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs sm:text-sm transition-colors shadow-xs"
+            title="Unggah daftar pemilih dari file CSV atau unduh template CSV"
+          >
+            <Upload className="w-4 h-4" />
+            <span>Upload CSV</span>
           </button>
 
           {/* Tombol Tambah Pemilih Manual */}
@@ -944,12 +961,12 @@ export const VotersView: React.FC = () => {
 
               <div>
                 <label className="block font-semibold text-slate-700 mb-1">
-                  Jabatan / Status Peserta
+                  Jabatan / Status Peserta <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="Contoh: Ketua Ranting / Utusan Cabang"
+                  placeholder="Jabatan / Status Peserta"
                   value={formPosition}
                   onChange={(e) => setFormPosition(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-hidden focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
@@ -1365,6 +1382,24 @@ export const VotersView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Upload CSV Modal */}
+      <CsvVoterUploadModal
+        isOpen={csvModalOpen}
+        onClose={() => setCsvModalOpen(false)}
+        existingVoters={voters}
+        pimpinanList={pimpinanList}
+        onUploadSuccess={async (insertedCount, skippedCount) => {
+          await refreshData();
+          setCsvModalOpen(false);
+          const skipText =
+            skippedCount > 0 ? ` (${skippedCount} baris duplikat/tidak valid dilewati)` : '';
+          setSuccessBanner(
+            `Berhasil mengunggah ${insertedCount} data pemilih dari file CSV ke tabel voters Supabase${skipText}!`
+          );
+          setTimeout(() => setSuccessBanner(''), 6000);
+        }}
+      />
     </div>
   );
 };

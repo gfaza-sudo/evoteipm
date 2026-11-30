@@ -959,7 +959,7 @@ export const FormatursView: React.FC = () => {
                 </label>
                 <input
                   type="text"
-                  placeholder="Contoh: Kabid Perkaderan PC IPM Lowokwaru"
+                  placeholder="Contoh: Kabid Perkaderan MTs MUHITA"
                   value={formBio}
                   onChange={(e) => setFormBio(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-200 rounded-xl focus:outline-hidden focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
