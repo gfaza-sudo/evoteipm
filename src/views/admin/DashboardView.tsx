@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import {
   Users,
@@ -16,9 +16,13 @@ import { SQLGuideModal } from '../../components/common/SQLGuideModal';
 import { getActiveOrtoms, getEffectiveRequiredChoicesForOrtom } from '../../lib/ortomUtils';
 
 export const DashboardView: React.FC = () => {
-  const { stats, settings, formaturs, setAdminActiveTab, refreshData, dbStatus } = useApp();
+  const { stats, settings, formaturs, setAdminActiveTab, refreshData, syncLatestVoteCounts, dbStatus } = useApp();
   const [showSqlModal, setShowSqlModal] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+
+  useEffect(() => {
+    syncLatestVoteCounts();
+  }, []);
 
   const handleRefresh = async () => {
     setRefreshing(true);

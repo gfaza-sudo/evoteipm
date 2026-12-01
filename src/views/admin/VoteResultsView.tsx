@@ -24,7 +24,7 @@ import {
 import { BeritaAcaraModal } from '../../components/common/BeritaAcaraModal';
 
 export const VoteResultsView: React.FC = () => {
-  const { formaturs, stats, settings, refreshData, setAdminActiveTab } = useApp();
+  const { formaturs, stats, settings, refreshData, syncLatestVoteCounts, setAdminActiveTab } = useApp();
   const [viewMode, setViewMode] = useState<'both' | 'chart' | 'table'>('both');
   const [selectedOrtom, setSelectedOrtom] = useState<'ALL' | OrtomType>('ALL');
   const [refreshing, setRefreshing] = useState(false);
@@ -64,6 +64,10 @@ export const VoteResultsView: React.FC = () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [isFullScreen]);
+
+  useEffect(() => {
+    syncLatestVoteCounts();
+  }, []);
 
   const handleRefresh = async () => {
     setRefreshing(true);

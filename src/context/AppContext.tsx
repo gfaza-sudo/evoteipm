@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { dbService } from '../lib/dbService';
 import { hashPassword } from '../lib/supabase';
 import { AppSettings, Formatur, PimpinanAsal, UserRole, Voter, VoteStats } from '../types';
@@ -32,6 +32,7 @@ interface AppContextType {
   castVote: (formaturIds: string[]) => Promise<{ success: boolean; message: string }>;
   // Refresh & updates
   refreshData: (options?: RefreshOptions) => Promise<void>;
+  syncLatestVoteCounts: () => Promise<void>;
   updateSettings: (newSettings: Partial<AppSettings>) => Promise<void>;
 }
 
@@ -91,6 +92,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [adminActiveTab, setAdminActiveTab] = useState<'dashboard' | 'pimpinan' | 'voters' | 'formaturs' | 'results' | 'settings'>('dashboard');
   const [voterActiveView, setVoterActiveView] = useState<'login' | 'profile' | 'ballot'>('login');
+  const lastAdminSyncAtRef = useRef<number>(0);
 
   const loadGuestData = async () => {
     const [fetchedSettings, summaryFormaturs] = await Promise.all([
@@ -111,21 +113,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const loadAdminData = async (syncVotes = false) => {
-    if (syncVotes) {
-      await dbService.syncVotesWithVoters();
+    const [fetchedSettings, fetchedFormaturs, fetchedPimpinan, fetchedVoters, exactVotesCount] =
+      await Promise.all([
+        dbService.getSettings(),
+        dbService.getFormaturs(),
+        dbService.getPimpinanList(),
+        dbService.getVoters(),
+        dbService.getExactVotesCount(),
+      ]);
+
+    let finalFormaturs = fetchedFormaturs;
+    const storedVotesSum = fetchedFormaturs.reduce((acc, f) => acc + (f.votes_count || 0), 0);
+
+    if (syncVotes || (exactVotesCount !== null && exactVotesCount !== storedVotesSum)) {
+      const synced = await dbService.syncVotesWithVoters();
+      const syncedMap = new Map(synced.formaturs.map((f) => [f.id, f.votes_count || 0]));
+      finalFormaturs = fetchedFormaturs.map((f) =>
+        syncedMap.has(f.id) ? { ...f, votes_count: syncedMap.get(f.id) || 0 } : f
+      );
     }
-    const [fetchedSettings, fetchedFormaturs, fetchedPimpinan, fetchedVoters] = await Promise.all([
-      dbService.getSettings(),
-      dbService.getFormaturs(),
-      dbService.getPimpinanList(),
-      dbService.getVoters(),
-    ]);
 
     setSettings(fetchedSettings);
-    setFormaturs(fetchedFormaturs);
+    setFormaturs(finalFormaturs);
     setPimpinanList(fetchedPimpinan);
     setVoters(fetchedVoters);
-    setStats(computeStats(fetchedVoters, fetchedPimpinan, fetchedFormaturs));
+    setStats(computeStats(fetchedVoters, fetchedPimpinan, finalFormaturs));
+    lastAdminSyncAtRef.current = Date.now();
 
     if (currentVoter) {
       const updatedVoter = fetchedVoters.find((v) => v.id === currentVoter.id);
@@ -133,6 +146,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCurrentVoter(updatedVoter);
         sessionStorage.setItem(STORAGE_KEY_VOTER_AUTH, JSON.stringify(updatedVoter));
       }
+    }
+  };
+
+  const syncLatestVoteCounts = async () => {
+    if (Date.now() - lastAdminSyncAtRef.current < 2500) {
+      return;
+    }
+    try {
+      const [exactVotesCount, voterCounts, summaryFormaturs] = await Promise.all([
+        dbService.getExactVotesCount(),
+        dbService.getVotersVoteCounts(),
+        dbService.getFormatursSummary(),
+      ]);
+
+      const summarySum = summaryFormaturs.reduce((acc, f) => acc + (f.votes_count || 0), 0);
+      let latestCountsSource = summaryFormaturs;
+
+      if (exactVotesCount !== null && exactVotesCount !== summarySum) {
+        const synced = await dbService.syncVotesWithVoters();
+        latestCountsSource = synced.formaturs;
+      }
+
+      const countMap = new Map(latestCountsSource.map((f) => [f.id, f.votes_count || 0]));
+      const totalVotesCount = latestCountsSource.reduce((acc, f) => acc + (f.votes_count || 0), 0);
+
+      setFormaturs((prev) => {
+        if (prev.length === 0) return latestCountsSource;
+        return prev.map((f) =>
+          countMap.has(f.id) ? { ...f, votes_count: countMap.get(f.id) || 0 } : f
+        );
+      });
+
+      if (voterCounts) {
+        setStats((prev) => {
+          const totalVoters = voterCounts.totalVoters;
+          const votedCount = voterCounts.votedCount;
+          const notVotedCount = Math.max(0, totalVoters - votedCount);
+          const participationPercentage =
+            totalVoters > 0 ? Math.round((votedCount / totalVoters) * 100) : 0;
+          return {
+            totalVoters,
+            totalPimpinan: prev?.totalPimpinan ?? pimpinanList.length,
+            totalFormaturs: latestCountsSource.length || prev?.totalFormaturs || formaturs.length,
+            votedCount,
+            notVotedCount,
+            participationPercentage,
+            totalVotesCount,
+          };
+        });
+      }
+
+      lastAdminSyncAtRef.current = Date.now();
+    } catch (e) {
+      console.error('Error syncing latest vote counts:', e);
     }
   };
 
@@ -291,6 +358,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         logoutVoter,
         castVote,
         refreshData,
+        syncLatestVoteCounts,
         updateSettings,
       }}
     >

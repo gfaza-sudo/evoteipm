@@ -1032,25 +1032,76 @@ class DBService {
     }
   }
 
+  // --- LIGHTWEIGHT EXACT COUNTS (0-BYTE HEAD QUERIES) ---
+  async getExactVotesCount(): Promise<number | null> {
+    try {
+      const { count, error } = await supabase
+        .from('votes')
+        .select('id', { count: 'exact', head: true });
+      if (!error && typeof count === 'number') {
+        this.isSupabaseReady = true;
+        return count;
+      }
+    } catch {}
+    return null;
+  }
+
+  async getVotersVoteCounts(): Promise<{ totalVoters: number; votedCount: number } | null> {
+    try {
+      const [totalRes, votedRes] = await Promise.all([
+        supabase.from('voters').select('id', { count: 'exact', head: true }),
+        supabase.from('voters').select('id', { count: 'exact', head: true }).eq('has_voted', true),
+      ]);
+      if (
+        !totalRes.error &&
+        !votedRes.error &&
+        typeof totalRes.count === 'number' &&
+        typeof votedRes.count === 'number'
+      ) {
+        this.isSupabaseReady = true;
+        return { totalVoters: totalRes.count, votedCount: votedRes.count };
+      }
+    } catch {}
+    return null;
+  }
+
   // --- PEMILIH / VOTERS ---
   async getVoters(): Promise<Voter[]> {
     const pimpinanList = await this.getPimpinanList();
     const pimpinanMap = new Map(pimpinanList.map((p) => [p.id, p.name]));
 
     try {
-      const { data, error } = await supabase
-        .from('voters')
-        .select(VOTER_COLS)
-        .order('name', { ascending: true });
-      if (!error && data) {
-        this.isSupabaseReady = true;
-        const mapped = data.map((v: any) => ({
-          ...v,
-          pimpinan_name: v.pimpinan_id ? pimpinanMap.get(v.pimpinan_id) || 'Tidak Diketahui' : 'Tidak Diketahui',
-        }));
-        safeSetItem(LOCAL_STORAGE_KEYS.VOTERS, JSON.stringify(mapped));
-        return mapped;
+      const pageSize = 1000;
+      const allData: any[] = [];
+      let offset = 0;
+
+      while (true) {
+        const { data, error } = await supabase
+          .from('voters')
+          .select(VOTER_COLS)
+          .order('name', { ascending: true })
+          .order('id', { ascending: true })
+          .range(offset, offset + pageSize - 1);
+
+        if (error) {
+          throw error;
+        }
+
+        const pageRows = data || [];
+        allData.push(...pageRows);
+        if (pageRows.length < pageSize) {
+          break;
+        }
+        offset += pageSize;
       }
+
+      this.isSupabaseReady = true;
+      const mapped = allData.map((v: any) => ({
+        ...v,
+        pimpinan_name: v.pimpinan_id ? pimpinanMap.get(v.pimpinan_id) || 'Tidak Diketahui' : 'Tidak Diketahui',
+      }));
+      safeSetItem(LOCAL_STORAGE_KEYS.VOTERS, JSON.stringify(mapped));
+      return mapped;
     } catch (e) {
       console.warn('Fallback to local voters:', e);
     }
@@ -1206,15 +1257,33 @@ class DBService {
         return res;
       };
 
-      const [votersRes, formatursRes, votesRes] = await Promise.all([
-        supabase.from('voters').select('id, has_voted'),
+      const fetchAllVotes = async (): Promise<Array<{ formatur_id: string }>> => {
+        const pageSize = 1000;
+        const allVotes: Array<{ formatur_id: string }> = [];
+        let offset = 0;
+        while (true) {
+          const { data, error } = await supabase
+            .from('votes')
+            .select('formatur_id')
+            .order('id', { ascending: true })
+            .range(offset, offset + pageSize - 1);
+          if (error) throw error;
+          const rows = (data || []) as Array<{ formatur_id: string }>;
+          allVotes.push(...rows);
+          if (rows.length < pageSize) break;
+          offset += pageSize;
+        }
+        return allVotes;
+      };
+
+      const [votedCountRes, formatursRes, allSupaVotes] = await Promise.all([
+        supabase.from('voters').select('id', { count: 'exact', head: true }).eq('has_voted', true),
         formatursQuery(),
-        supabase.from('votes').select('id, formatur_id'),
+        fetchAllVotes(),
       ]);
 
-      if (!votersRes.error && !formatursRes.error && !votesRes.error && formatursRes.data) {
+      if (!votedCountRes.error && !formatursRes.error && formatursRes.data) {
         this.isSupabaseReady = true;
-        const supaVoters = votersRes.data || [];
         const supaFormaturs: Formatur[] = sortFormatursByOrtomAndNumber(
           (formatursRes.data || []).map((f: any) => {
             const decoded = decodeDbFormatur(f.number, f.ortom ?? localOrtomMap[f.id]);
@@ -1231,9 +1300,9 @@ class DBService {
             };
           })
         );
-        let supaVotes = votesRes.data || [];
+        let supaVotes = allSupaVotes;
 
-        const votedCount = supaVoters.filter((v: any) => v.has_voted).length;
+        const votedCount = votedCountRes.count ?? 0;
 
         // Jika tidak ada pemilih yang berstatus sudah memilih, pastikan tabel votes bersih
         if (votedCount === 0 && supaVotes.length > 0) {
@@ -1247,27 +1316,35 @@ class DBService {
           supaVotes = [];
         }
 
-        // Hitung ulang perolehan suara setiap formatur langsung dari tabel votes
+        // Hitung ulang perolehan suara setiap formatur langsung dari seluruh baris tabel votes
         const countsByFormatur = new Map<string, number>();
-        for (const v of supaVotes as Array<{ formatur_id: string }>) {
+        for (const v of supaVotes) {
           if (v.formatur_id) {
             countsByFormatur.set(v.formatur_id, (countsByFormatur.get(v.formatur_id) || 0) + 1);
           }
         }
 
-        // Sinkronkan kolom votes_count pada tabel formaturs di Supabase jika berbeda
+        // Sinkronkan kolom votes_count pada tabel formaturs di Supabase secara paralel jika berbeda
+        const updateTasks: Promise<void>[] = [];
         for (const f of supaFormaturs) {
           const actualCount = countsByFormatur.get(f.id) || 0;
           if ((f.votes_count || 0) !== actualCount) {
-            const { error: updErr } = await supabase
-              .from('formaturs')
-              .update({ votes_count: actualCount })
-              .eq('id', f.id);
-            if (updErr) {
-              throw new Error(formatSupabaseError(updErr, 'formaturs'));
-            }
             f.votes_count = actualCount;
+            updateTasks.push(
+              (async () => {
+                const { error: updErr } = await supabase
+                  .from('formaturs')
+                  .update({ votes_count: actualCount })
+                  .eq('id', f.id);
+                if (updErr) {
+                  throw new Error(formatSupabaseError(updErr, 'formaturs'));
+                }
+              })()
+            );
           }
+        }
+        if (updateTasks.length > 0) {
+          await Promise.all(updateTasks);
         }
 
         const totalVotes = supaFormaturs.reduce((acc, f) => acc + (f.votes_count || 0), 0);
@@ -1618,43 +1695,75 @@ class DBService {
         }
       }
 
-      const { data: voterCheck, error: checkErr } = await supabase
-        .from('voters')
-        .select('has_voted')
-        .eq('id', voterId)
-        .single();
-
-      if (checkErr) {
-        return { success: false, message: formatSupabaseError(checkErr, 'voters') };
-      }
-
-      if (voterCheck?.has_voted) {
-        return { success: false, message: 'Anda sudah menggunakan hak suara sebelumnya!' };
-      }
-
       const voteTimestamp = new Date().toISOString();
-      const { error: updateVoterErr } = await supabase
+      const { data: lockedVoter, error: updateVoterErr } = await supabase
         .from('voters')
         .update({ has_voted: true, voted_at: voteTimestamp })
-        .eq('id', voterId);
+        .eq('id', voterId)
+        .eq('has_voted', false)
+        .select('id')
+        .maybeSingle();
+
       if (updateVoterErr) {
         return { success: false, message: formatSupabaseError(updateVoterErr, 'voters') };
       }
 
-      const voteInserts = formaturIds.map((fId) => ({ formatur_id: fId, cast_at: voteTimestamp }));
+      if (!lockedVoter) {
+        const { data: voterCheck, error: checkErr } = await supabase
+          .from('voters')
+          .select('has_voted')
+          .eq('id', voterId)
+          .maybeSingle();
+        if (checkErr) {
+          return { success: false, message: formatSupabaseError(checkErr, 'voters') };
+        }
+        if (voterCheck?.has_voted) {
+          return { success: false, message: 'Anda sudah menggunakan hak suara sebelumnya!' };
+        }
+        return { success: false, message: 'Data pemilih tidak ditemukan di database!' };
+      }
+
+      const voteInserts = uniqueIds.map((fId) => ({ formatur_id: fId, cast_at: voteTimestamp }));
       const { error: insertVotesErr } = await supabase.from('votes').insert(voteInserts);
       if (insertVotesErr) {
+        await supabase
+          .from('voters')
+          .update({ has_voted: false, voted_at: null })
+          .eq('id', voterId);
         return { success: false, message: formatSupabaseError(insertVotesErr, 'votes') };
       }
 
-      for (const fId of formaturIds) {
-        const { data: curr } = await supabase.from('formaturs').select('votes_count').eq('id', fId).single();
-        if (curr) {
-          await supabase
-            .from('formaturs')
-            .update({ votes_count: (curr.votes_count || 0) + 1 })
-            .eq('id', fId);
-        }
+      // Hitung jumlah suara akurat langsung dari tabel votes untuk tiap kandidat terpilih (bebas race condition)
+      const batchSize = 10;
+      for (let i = 0; i < uniqueIds.length; i += batchSize) {
+        const batch = uniqueIds.slice(i, i + batchSize);
+        await Promise.all(
+          batch.map(async (fId) => {
+            const { count, error: countErr } = await supabase
+              .from('votes')
+              .select('id', { count: 'exact', head: true })
+              .eq('formatur_id', fId);
+
+            if (!countErr && typeof count === 'number') {
+              await supabase
+                .from('formaturs')
+                .update({ votes_count: count })
+                .eq('id', fId);
+            } else {
+              const { data: curr } = await supabase
+                .from('formaturs')
+                .select('votes_count')
+                .eq('id', fId)
+                .single();
+              if (curr) {
+                await supabase
+                  .from('formaturs')
+                  .update({ votes_count: (curr.votes_count || 0) + 1 })
+                  .eq('id', fId);
+              }
+            }
+          })
+        );
       }
 
       this.isSupabaseReady = true;
