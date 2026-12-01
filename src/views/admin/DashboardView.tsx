@@ -22,7 +22,7 @@ export const DashboardView: React.FC = () => {
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await refreshData();
+    await refreshData({ syncVotes: true });
     setTimeout(() => setRefreshing(false), 500);
   };
 

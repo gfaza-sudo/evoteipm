@@ -65,20 +65,16 @@ export const VoteResultsView: React.FC = () => {
     };
   }, [isFullScreen]);
 
-  useEffect(() => {
-    refreshData();
-  }, []);
-
   const handleRefresh = async () => {
     setRefreshing(true);
-    await refreshData();
+    await refreshData({ syncVotes: true });
     setRefreshing(false);
     setRefreshToast(true);
     setTimeout(() => setRefreshToast(false), 3500);
   };
 
   const handleOpenBeritaAcara = async () => {
-    await refreshData();
+    await refreshData({ syncVotes: true });
     setShowBeritaAcara(true);
   };
 

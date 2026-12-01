@@ -1,5 +1,6 @@
 import { AppSettings, Formatur, OrtomType, PimpinanAsal, Voter, VoteStats } from '../types';
 import { INITIAL_FORMATURS, INITIAL_PIMPINAN, INITIAL_SETTINGS, INITIAL_VOTERS } from './initialData';
+import { compressImageToBlob, isBase64DataUrl } from './imageUtils';
 import { checkSupabaseStatus, formatSupabaseError, hashPassword, supabase } from './supabase';
 import {
   ORTOM_META,
@@ -14,6 +15,32 @@ import {
   normalizeOrtom,
   sortFormatursByOrtomAndNumber,
 } from './ortomUtils';
+
+export const FORMATUR_PHOTO_BUCKET = 'formatur-photos';
+
+const SETTINGS_COLS_FULL =
+  'id, org_name, org_logo, org_logo_aspect, org_logo_fit, org_period, admin_username, admin_password_hash, max_formatur_choices, max_formatur_choices_ipm, max_formatur_choices_hw, max_formatur_choices_ts, updated_at';
+const SETTINGS_COLS_MID =
+  'id, org_name, org_logo, org_logo_aspect, org_logo_fit, org_period, admin_username, admin_password_hash, max_formatur_choices, updated_at';
+const SETTINGS_COLS_BASE =
+  'id, org_name, org_logo, org_period, admin_username, admin_password_hash, max_formatur_choices, updated_at';
+
+const PIMPINAN_COLS_FULL = 'id, code, name, description, voter_quota, created_at';
+const PIMPINAN_COLS_BASE = 'id, code, name, description, created_at';
+
+const VOTER_COLS =
+  'id, user_id, name, position, pimpinan_id, password_hash, has_voted, voted_at, created_at';
+
+const FORMATUR_SUMMARY_COLS_WITH_ORTOM = 'id, number, name, ortom, votes_count';
+const FORMATUR_SUMMARY_COLS_BASE = 'id, number, name, votes_count';
+const FORMATUR_VOTE_SYNC_COLS_WITH_ORTOM = 'id, number, ortom, votes_count';
+const FORMATUR_VOTE_SYNC_COLS_BASE = 'id, number, votes_count';
+const FORMATUR_FULL_COLS_WITH_ORTOM =
+  'id, number, name, ortom, photo_url, photo_position, photo_scale, vision, mission, bio, votes_count, created_at';
+const FORMATUR_FULL_COLS_NO_ORTOM =
+  'id, number, name, photo_url, photo_position, photo_scale, vision, mission, bio, votes_count, created_at';
+const FORMATUR_FULL_COLS_MINIMAL =
+  'id, number, name, photo_url, vision, mission, bio, votes_count, created_at';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function isValidUuid(val?: string | null): val is string {
@@ -118,7 +145,25 @@ class DBService {
   async getSettings(): Promise<AppSettings> {
     const localOrtomChoices = getLocalOrtomChoices();
     try {
-      const { data, error } = await supabase.from('settings').select('*').limit(1).maybeSingle();
+      let { data, error }: { data: any; error: any } = await supabase
+        .from('settings')
+        .select(SETTINGS_COLS_FULL)
+        .limit(1)
+        .maybeSingle();
+      if (error && isMissingColumnError(error)) {
+        ({ data, error } = await supabase
+          .from('settings')
+          .select(SETTINGS_COLS_MID)
+          .limit(1)
+          .maybeSingle());
+      }
+      if (error && isMissingColumnError(error)) {
+        ({ data, error } = await supabase
+          .from('settings')
+          .select(SETTINGS_COLS_BASE)
+          .limit(1)
+          .maybeSingle());
+      }
       if (!error && data) {
         this.isSupabaseReady = true;
         const hasDedicatedCols =
@@ -316,12 +361,12 @@ class DBService {
       }
       updated.id = targetId;
     } else {
-      let res = await supabase.from('settings').insert(fullPayload).select().single();
+      let res = await supabase.from('settings').insert(fullPayload).select('id').single();
       if (res.error && isMissingColumnError(res.error)) {
-        res = await supabase.from('settings').insert(midPayload).select().single();
+        res = await supabase.from('settings').insert(midPayload).select('id').single();
       }
       if (res.error && isMissingColumnError(res.error)) {
-        res = await supabase.from('settings').insert(basePayload).select().single();
+        res = await supabase.from('settings').insert(basePayload).select('id').single();
       }
       if (res.error) {
         throw new Error(formatSupabaseError(res.error, 'settings'));
@@ -339,10 +384,16 @@ class DBService {
   // --- ASAL PIMPINAN ---
   async getPimpinanList(): Promise<PimpinanAsal[]> {
     try {
-      const { data, error } = await supabase
+      let { data, error }: { data: any; error: any } = await supabase
         .from('pimpinan_asal')
-        .select('*')
+        .select(PIMPINAN_COLS_FULL)
         .order('name', { ascending: true });
+      if (error && isMissingColumnError(error)) {
+        ({ data, error } = await supabase
+          .from('pimpinan_asal')
+          .select(PIMPINAN_COLS_BASE)
+          .order('name', { ascending: true }));
+      }
       if (!error && data) {
         this.isSupabaseReady = true;
         safeSetItem(LOCAL_STORAGE_KEYS.PIMPINAN, JSON.stringify(data));
@@ -376,10 +427,10 @@ class DBService {
         description,
         voter_quota: voterQuota,
       })
-      .select()
+      .select(PIMPINAN_COLS_FULL)
       .single();
 
-    if (res.error && res.error.message?.includes('column')) {
+    if (res.error && isMissingColumnError(res.error)) {
       res = await supabase
         .from('pimpinan_asal')
         .insert({
@@ -387,7 +438,7 @@ class DBService {
           name,
           description,
         })
-        .select()
+        .select(PIMPINAN_COLS_BASE)
         .single();
     }
 
@@ -565,19 +616,155 @@ class DBService {
     }
   }
 
+  // --- SUPABASE STORAGE UNTUK FOTO FORMATUR ---
+  async uploadFormaturPhoto(file: File): Promise<string> {
+    const compressedBlob = await compressImageToBlob(file, {
+      maxWidth: 600,
+      maxHeight: 750,
+      quality: 0.78,
+    });
+
+    const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const filePath = `candidates/formatur-${uniqueSuffix}.jpg`;
+
+    const { error: uploadErr } = await supabase.storage
+      .from(FORMATUR_PHOTO_BUCKET)
+      .upload(filePath, compressedBlob, {
+        contentType: 'image/jpeg',
+        cacheControl: '31536000',
+        upsert: false,
+      });
+
+    if (uploadErr) {
+      const msg = String(uploadErr.message || '').toLowerCase();
+      if (
+        msg.includes('bucket') ||
+        msg.includes('not found') ||
+        msg.includes('row-level security') ||
+        msg.includes('policy') ||
+        msg.includes('permission') ||
+        msg.includes('unauthorized')
+      ) {
+        throw new Error(
+          `Bucket Storage "${FORMATUR_PHOTO_BUCKET}" belum siap atau belum memiliki izin unggah di Supabase. Buka menu Pengaturan -> Lihat & Salin Skrip SQL Supabase (Bagian 9) lalu jalankan di SQL Editor Supabase.`
+        );
+      }
+      throw new Error(`Gagal mengunggah foto ke Supabase Storage: ${uploadErr.message}`);
+    }
+
+    const { data: urlData } = supabase.storage
+      .from(FORMATUR_PHOTO_BUCKET)
+      .getPublicUrl(filePath);
+
+    if (!urlData?.publicUrl || isBase64DataUrl(urlData.publicUrl)) {
+      throw new Error('Gagal mendapatkan URL publik foto dari Supabase Storage.');
+    }
+
+    return urlData.publicUrl;
+  }
+
+  async deleteFormaturPhotoFromStorage(photoUrl?: string | null): Promise<void> {
+    if (!photoUrl) return;
+    const marker = `/storage/v1/object/public/${FORMATUR_PHOTO_BUCKET}/`;
+    const markerIdx = photoUrl.indexOf(marker);
+    if (markerIdx === -1) return;
+
+    const rawPath = photoUrl.slice(markerIdx + marker.length).split('?')[0];
+    if (!rawPath) return;
+
+    try {
+      await supabase.storage.from(FORMATUR_PHOTO_BUCKET).remove([decodeURIComponent(rawPath)]);
+    } catch (err) {
+      console.warn('Best-effort cleanup photo storage skipped:', err);
+    }
+  }
+
   // --- CALON FORMATUR ---
+  async getFormatursSummary(): Promise<Formatur[]> {
+    const localOrtomMap = getLocalFormaturOrtomMap();
+    try {
+      let { data, error }: { data: any; error: any } = await supabase
+        .from('formaturs')
+        .select(FORMATUR_SUMMARY_COLS_WITH_ORTOM)
+        .order('number', { ascending: true });
+
+      if (error && isMissingColumnError(error)) {
+        ({ data, error } = await supabase
+          .from('formaturs')
+          .select(FORMATUR_SUMMARY_COLS_BASE)
+          .order('number', { ascending: true }));
+      }
+
+      if (!error && data) {
+        this.isSupabaseReady = true;
+        return sortFormatursByOrtomAndNumber(
+          data.map((f: any) => {
+            const decoded = decodeDbFormatur(f.number, f.ortom ?? localOrtomMap[f.id]);
+            return {
+              id: f.id,
+              number: decoded.number,
+              name: f.name,
+              ortom: decoded.ortom,
+              photo_url: '',
+              vision: '',
+              mission: '',
+              bio: '',
+              votes_count: f.votes_count || 0,
+            };
+          })
+        );
+      }
+    } catch (e) {
+      console.warn('Fallback to local formaturs summary:', e);
+    }
+
+    const cached = localStorage.getItem(LOCAL_STORAGE_KEYS.FORMATURS);
+    if (cached) {
+      try {
+        const list: Formatur[] = JSON.parse(cached);
+        return sortFormatursByOrtomAndNumber(
+          list.map((f) => {
+            const decoded = decodeDbFormatur(f.number, f.ortom ?? localOrtomMap[f.id]);
+            return {
+              ...f,
+              number: decoded.number,
+              ortom: decoded.ortom,
+            };
+          })
+        );
+      } catch {}
+    }
+
+    return [...INITIAL_FORMATURS];
+  }
+
   async getFormaturs(): Promise<Formatur[]> {
     const localOrtomMap = getLocalFormaturOrtomMap();
     try {
-      const { data, error } = await supabase
+      let { data, error }: { data: any; error: any } = await supabase
         .from('formaturs')
-        .select('*')
+        .select(FORMATUR_FULL_COLS_WITH_ORTOM)
         .order('number', { ascending: true });
+
+      if (error && isMissingColumnError(error)) {
+        ({ data, error } = await supabase
+          .from('formaturs')
+          .select(FORMATUR_FULL_COLS_NO_ORTOM)
+          .order('number', { ascending: true }));
+      }
+
+      if (error && isMissingPhotoMetaColumnError(error)) {
+        ({ data, error } = await supabase
+          .from('formaturs')
+          .select(FORMATUR_FULL_COLS_MINIMAL)
+          .order('number', { ascending: true }));
+      }
+
       if (!error && data) {
         this.isSupabaseReady = true;
         const mapped = sortFormatursByOrtomAndNumber(
           data.map((f: any) => {
-            const decoded = decodeDbFormatur(f.number, f.ortom);
+            const decoded = decodeDbFormatur(f.number, f.ortom ?? localOrtomMap[f.id]);
             return {
               ...f,
               number: decoded.number,
@@ -612,11 +799,18 @@ class DBService {
     return [...INITIAL_FORMATURS];
   }
 
-  private async tryInsertFormatur(payload: Record<string, any>) {
-    let res = await supabase.from('formaturs').insert(payload).select().single();
+  private async tryInsertFormatur(payload: Record<string, any>): Promise<{ data: any; error: any }> {
+    let res: { data: any; error: any } =
+      'ortom' in payload
+        ? await supabase.from('formaturs').insert(payload).select(FORMATUR_FULL_COLS_WITH_ORTOM).single()
+        : await supabase.from('formaturs').insert(payload).select(FORMATUR_FULL_COLS_NO_ORTOM).single();
     if (res.error && isMissingPhotoMetaColumnError(res.error)) {
       const { photo_position: _pos, photo_scale: _scale, ...withoutPhotoMeta } = payload;
-      res = await supabase.from('formaturs').insert(withoutPhotoMeta).select().single();
+      res = await supabase
+        .from('formaturs')
+        .insert(withoutPhotoMeta)
+        .select(FORMATUR_FULL_COLS_MINIMAL)
+        .single();
     }
     return res;
   }
@@ -635,11 +829,17 @@ class DBService {
   }
 
   async createFormatur(item: Omit<Formatur, 'id' | 'votes_count' | 'created_at'>): Promise<Formatur> {
+    if (isBase64DataUrl(item.photo_url)) {
+      throw new Error(
+        'Foto kandidat tidak boleh disimpan sebagai Base64 di database. Silakan unggah foto ke Supabase Storage atau gunakan URL gambar.'
+      );
+    }
+
     const ortom = normalizeOrtom(item.ortom);
     const displayNumber = Math.max(1, Math.floor(Number(item.number) || 1));
 
-    // Validasi duplikat hanya dalam Ortom yang sama
-    const existingFormaturs = await this.getFormaturs();
+    // Validasi duplikat hanya dalam Ortom yang sama (tanpa mengunduh seluruh foto)
+    const existingFormaturs = await this.getFormatursSummary();
     const duplicateInOrtom = existingFormaturs.find(
       (f) => getFormaturOrtom(f) === ortom && Number(f.number) === displayNumber
     );
@@ -665,8 +865,6 @@ class DBService {
     let res = await this.tryInsertFormatur(payload);
 
     // Jika kolom `ortom` belum ada di Supabase, encode ortom ke kolom `number`
-    // (HW = 100000+n, TS = 200000+n, IPM = n atau 300000+n jika bentrok)
-    // agar seluruh perangkat pemilih membaca ortom yang sama persis.
     if (res.error && isMissingColumnError(res.error)) {
       const { data: rawRows } = await supabase.from('formaturs').select('number');
       const usedRawNumbers = new Set((rawRows || []).map((r: any) => Number(r.number)));
@@ -677,7 +875,6 @@ class DBService {
         number: encodedNumber,
       });
     } else if (res.error && isUniqueViolationError(res.error)) {
-      // Kolom `ortom` ada, tetapi tabel masih memakai constraint UNIQUE(number) tunggal
       const { data: rawRows } = await supabase.from('formaturs').select('number');
       const usedRawNumbers = new Set((rawRows || []).map((r: any) => Number(r.number)));
       const fallbackDbNumber = encodeFallbackDbNumber(ortom, displayNumber, usedRawNumbers);
@@ -704,7 +901,13 @@ class DBService {
       throw new Error('ID formatur belum tersinkron dengan Supabase. Silakan muat ulang halaman.');
     }
 
-    const existingFormaturs = await this.getFormaturs();
+    if (updates.photo_url !== undefined && isBase64DataUrl(updates.photo_url)) {
+      throw new Error(
+        'Foto kandidat tidak boleh disimpan sebagai Base64 di database. Silakan unggah ulang foto agar tersimpan ke Supabase Storage.'
+      );
+    }
+
+    const existingFormaturs = await this.getFormatursSummary();
     const currentItem = existingFormaturs.find((f) => f.id === id);
     const nextOrtom =
       updates.ortom !== undefined
@@ -729,6 +932,16 @@ class DBService {
           `Nomor urut ${nextDisplayNumber} sudah digunakan oleh "${duplicateInOrtom.name}" pada Ortom ${ORTOM_META[nextOrtom].name}.`
         );
       }
+    }
+
+    let previousPhotoUrl: string | undefined;
+    if (updates.photo_url !== undefined) {
+      const { data: prevRow } = await supabase
+        .from('formaturs')
+        .select('photo_url')
+        .eq('id', id)
+        .maybeSingle();
+      previousPhotoUrl = prevRow?.photo_url || undefined;
     }
 
     const { id: _id, created_at: _ca, ...supabaseColumns } = updates as any;
@@ -775,6 +988,14 @@ class DBService {
       throw new Error(formatSupabaseError(error, 'formaturs'));
     }
 
+    if (
+      updates.photo_url !== undefined &&
+      previousPhotoUrl &&
+      previousPhotoUrl !== updates.photo_url
+    ) {
+      await this.deleteFormaturPhotoFromStorage(previousPhotoUrl);
+    }
+
     if (updates.ortom !== undefined) {
       setLocalFormaturOrtom(id, nextOrtom);
     }
@@ -783,18 +1004,32 @@ class DBService {
   }
 
   async deleteFormatur(id: string): Promise<void> {
+    let oldPhotoUrl: string | undefined;
     if (isValidUuid(id)) {
+      const { data: existingRow } = await supabase
+        .from('formaturs')
+        .select('photo_url')
+        .eq('id', id)
+        .maybeSingle();
+      oldPhotoUrl = existingRow?.photo_url || undefined;
+
       const { error } = await supabase.from('formaturs').delete().eq('id', id);
       if (error) {
         throw new Error(formatSupabaseError(error, 'formaturs'));
       }
       this.isSupabaseReady = true;
+      await this.deleteFormaturPhotoFromStorage(oldPhotoUrl);
     }
 
     removeLocalFormaturOrtom(id);
-    const list = await this.getFormaturs();
-    const filtered = list.filter((f) => f.id !== id);
-    safeSetItem(LOCAL_STORAGE_KEYS.FORMATURS, JSON.stringify(filtered));
+    const cached = localStorage.getItem(LOCAL_STORAGE_KEYS.FORMATURS);
+    if (cached) {
+      try {
+        const list: Formatur[] = JSON.parse(cached);
+        const filtered = list.filter((f) => f.id !== id);
+        safeSetItem(LOCAL_STORAGE_KEYS.FORMATURS, JSON.stringify(filtered));
+      } catch {}
+    }
   }
 
   // --- PEMILIH / VOTERS ---
@@ -805,7 +1040,7 @@ class DBService {
     try {
       const { data, error } = await supabase
         .from('voters')
-        .select('*')
+        .select(VOTER_COLS)
         .order('name', { ascending: true });
       if (!error && data) {
         this.isSupabaseReady = true;
@@ -855,7 +1090,7 @@ class DBService {
         password_hash: pwdHash,
         has_voted: false,
       })
-      .select()
+      .select(VOTER_COLS)
       .single();
 
     if (error) {
@@ -896,7 +1131,7 @@ class DBService {
     const chunkSize = 100;
     for (let i = 0; i < rows.length; i += chunkSize) {
       const chunk = rows.slice(i, i + chunkSize);
-      const { data, error } = await supabase.from('voters').insert(chunk).select();
+      const { data, error } = await supabase.from('voters').insert(chunk).select(VOTER_COLS);
       if (error) {
         throw new Error(formatSupabaseError(error, 'voters'));
       }
@@ -955,10 +1190,25 @@ class DBService {
   }
 
   async syncVotesWithVoters(): Promise<{ formaturs: Formatur[]; totalVotes: number }> {
+    const localOrtomMap = getLocalFormaturOrtomMap();
     try {
+      const formatursQuery = async () => {
+        let res: { data: any; error: any } = await supabase
+          .from('formaturs')
+          .select(FORMATUR_VOTE_SYNC_COLS_WITH_ORTOM)
+          .order('number', { ascending: true });
+        if (res.error && isMissingColumnError(res.error)) {
+          res = await supabase
+            .from('formaturs')
+            .select(FORMATUR_VOTE_SYNC_COLS_BASE)
+            .order('number', { ascending: true });
+        }
+        return res;
+      };
+
       const [votersRes, formatursRes, votesRes] = await Promise.all([
         supabase.from('voters').select('id, has_voted'),
-        supabase.from('formaturs').select('*').order('number', { ascending: true }),
+        formatursQuery(),
         supabase.from('votes').select('id, formatur_id'),
       ]);
 
@@ -967,11 +1217,17 @@ class DBService {
         const supaVoters = votersRes.data || [];
         const supaFormaturs: Formatur[] = sortFormatursByOrtomAndNumber(
           (formatursRes.data || []).map((f: any) => {
-            const decoded = decodeDbFormatur(f.number, f.ortom);
+            const decoded = decodeDbFormatur(f.number, f.ortom ?? localOrtomMap[f.id]);
             return {
-              ...f,
+              id: f.id,
               number: decoded.number,
+              name: '',
               ortom: decoded.ortom,
+              photo_url: '',
+              vision: '',
+              mission: '',
+              bio: '',
+              votes_count: f.votes_count || 0,
             };
           })
         );
@@ -1014,7 +1270,6 @@ class DBService {
           }
         }
 
-        safeSetItem(LOCAL_STORAGE_KEYS.FORMATURS, JSON.stringify(supaFormaturs));
         const totalVotes = supaFormaturs.reduce((acc, f) => acc + (f.votes_count || 0), 0);
         return { formaturs: supaFormaturs, totalVotes };
       }
@@ -1182,7 +1437,7 @@ class DBService {
       .from('voters')
       .update({ has_voted: false, voted_at: null })
       .eq('id', id)
-      .select()
+      .select('id')
       .maybeSingle();
 
     if (updateVoterErr && updateVoterErr.message?.includes('voted_at')) {
@@ -1190,7 +1445,7 @@ class DBService {
         .from('voters')
         .update({ has_voted: false })
         .eq('id', id)
-        .select()
+        .select('id')
         .maybeSingle());
     }
 
@@ -1214,11 +1469,10 @@ class DBService {
 
   // --- STATISTIK ---
   async getStats(): Promise<VoteStats> {
-    await this.syncVotesWithVoters();
     const [voters, pimpinan, formaturs] = await Promise.all([
       this.getVoters(),
       this.getPimpinanList(),
-      this.getFormaturs(),
+      this.getFormatursSummary(),
     ]);
 
     const totalVoters = voters.length;
@@ -1243,16 +1497,17 @@ class DBService {
     const cleanUserId = userId.trim().toUpperCase();
     const pwdHash = await hashPassword(passwordPlain.trim());
 
-    // 1. Try Supabase first if ready
-    if (this.isSupabaseReady) {
+    // 1. Try Supabase first
+    if (this.isSupabaseReady !== false) {
       try {
         const { data, error } = await supabase
           .from('voters')
-          .select('*, pimpinan_asal(name)')
+          .select(`${VOTER_COLS}, pimpinan_asal(name)`)
           .ilike('user_id', cleanUserId)
           .maybeSingle();
 
         if (!error && data) {
+          this.isSupabaseReady = true;
           if (data.password_hash === pwdHash) {
             const voter: Voter = {
               id: data.id,
@@ -1260,7 +1515,7 @@ class DBService {
               name: data.name,
               position: data.position,
               pimpinan_id: data.pimpinan_id,
-              pimpinan_name: data.pimpinan_asal?.name || 'Utusan Pimpinan',
+              pimpinan_name: (data as any).pimpinan_asal?.name || 'Utusan Pimpinan',
               password_hash: data.password_hash,
               has_voted: data.has_voted,
               voted_at: data.voted_at,
@@ -1296,7 +1551,7 @@ class DBService {
    * Enforces per-Ortom quota & single-vote validation at service and database level
    */
   async submitVote(voterId: string, formaturIds: string[]): Promise<{ success: boolean; message: string }> {
-    const [settings, formaturs] = await Promise.all([this.getSettings(), this.getFormaturs()]);
+    const [settings, formaturs] = await Promise.all([this.getSettings(), this.getFormatursSummary()]);
     const activeOrtoms = getActiveOrtoms(formaturs);
     const formaturMap = new Map(formaturs.map((f) => [f.id, f]));
     const uniqueIds = Array.from(new Set(formaturIds));

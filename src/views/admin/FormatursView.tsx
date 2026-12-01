@@ -33,7 +33,7 @@ import {
   Sparkles,
   Loader2,
 } from 'lucide-react';
-import { compressImageFile, formatFileSize } from '../../lib/imageUtils';
+import { formatFileSize, isBase64DataUrl } from '../../lib/imageUtils';
 
 export const FormatursView: React.FC = () => {
   const { formaturs, refreshData, settings, setAdminActiveTab } = useApp();
@@ -163,15 +163,13 @@ export const FormatursView: React.FC = () => {
     }
   };
 
-  // Handle local file image upload with automatic compression
+  // Handle local file image upload -> kompresi & unggah ke Supabase Storage bucket
   const handleImageFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Reset value on input element so re-picking the same file works
     const inputEl = e.target;
 
-    // Mendukung foto hingga 10MB karena dikompres otomatis di browser
     if (file.size > 10 * 1024 * 1024) {
       setErrorMsg(`Ukuran berkas (${formatFileSize(file.size)}) melebihi batas maksimal 10MB!`);
       inputEl.value = '';
@@ -183,19 +181,13 @@ export const FormatursView: React.FC = () => {
     setPhotoUploadSuccess('');
 
     try {
-      // Kompres otomatis menjadi JPEG optimal (< 80KB)
-      const compressedDataUrl = await compressImageFile(file, {
-        maxWidth: 800,
-        maxHeight: 1000,
-        quality: 0.82,
-      });
-
-      setFormPhotoUrl(compressedDataUrl);
-      setPhotoUploadSuccess(`Foto berhasil diunggah (${formatFileSize(file.size)} dioptimalkan)!`);
+      const publicUrl = await dbService.uploadFormaturPhoto(file);
+      setFormPhotoUrl(publicUrl);
+      setPhotoUploadSuccess(`Foto berhasil diunggah ke Supabase Storage (${formatFileSize(file.size)})!`);
       setTimeout(() => setPhotoUploadSuccess(''), 4500);
     } catch (err: any) {
-      console.error('Image compression error:', err);
-      setErrorMsg(err?.message || 'Gagal memproses berkas foto. Pastikan format file gambar JPG/PNG/WEBP.');
+      console.error('Storage photo upload error:', err);
+      setErrorMsg(err?.message || 'Gagal mengunggah foto ke Supabase Storage.');
     } finally {
       setUploadingPhoto(false);
       inputEl.value = '';
@@ -208,6 +200,19 @@ export const FormatursView: React.FC = () => {
 
     if (!formName.trim() || !formVision.trim() || !formMission.trim()) {
       setErrorMsg('Nama, Visi, dan Misi Formatur wajib diisi!');
+      return;
+    }
+
+    const trimmedPhoto = formPhotoUrl.trim();
+    const isLegacyUnchangedBase64 =
+      Boolean(editingItem) &&
+      isBase64DataUrl(trimmedPhoto) &&
+      trimmedPhoto === (editingItem?.photo_url || '').trim();
+
+    if (isBase64DataUrl(trimmedPhoto) && !isLegacyUnchangedBase64) {
+      setErrorMsg(
+        'Foto tidak boleh disimpan dalam format Base64. Gunakan tombol "Unggah Foto" untuk mengunggah ke Supabase Storage atau masukkan URL gambar.'
+      );
       return;
     }
 
@@ -229,23 +234,26 @@ export const FormatursView: React.FC = () => {
     try {
       const posString = `${formPosX}% ${formPosY}%`;
       if (editingItem) {
-        await dbService.updateFormatur(editingItem.id, {
+        const updatePayload: Partial<Formatur> = {
           number: Number(formNumber),
           name: formName.trim(),
           ortom: formOrtom,
-          photo_url: formPhotoUrl.trim(),
           photo_position: posString,
           photo_scale: Number(formScale),
           vision: formVision.trim(),
           mission: formMission.trim(),
           bio: formBio.trim(),
-        });
+        };
+        if (!isLegacyUnchangedBase64) {
+          updatePayload.photo_url = trimmedPhoto;
+        }
+        await dbService.updateFormatur(editingItem.id, updatePayload);
       } else {
         await dbService.createFormatur({
           number: Number(formNumber),
           name: formName.trim(),
           ortom: formOrtom,
-          photo_url: formPhotoUrl.trim(),
+          photo_url: trimmedPhoto,
           photo_position: posString,
           photo_scale: Number(formScale),
           vision: formVision.trim(),
@@ -255,7 +263,7 @@ export const FormatursView: React.FC = () => {
       }
       await refreshData();
       const candName = formName.trim();
-      setModalOpen(false); // Kembali ke tampilan manajemen formatur
+      setModalOpen(false);
       setSuccessBanner(`Data calon formatur "${candName}" berhasil disimpan! Kembali ke tampilan manajemen formatur.`);
       setTimeout(() => setSuccessBanner(''), 4500);
     } catch (err: any) {
@@ -978,7 +986,7 @@ export const FormatursView: React.FC = () => {
                   {uploadingPhoto && (
                     <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-700 bg-amber-100 px-2.5 py-0.5 rounded-full animate-pulse">
                       <Loader2 className="w-3 h-3 animate-spin" />
-                      Mengompres foto...
+                      Mengunggah ke Storage...
                     </span>
                   )}
                   {photoUploadSuccess && (
@@ -1013,7 +1021,7 @@ export const FormatursView: React.FC = () => {
                         ) : (
                           <Upload className="w-3.5 h-3.5" />
                         )}
-                        <span>{uploadingPhoto ? 'Memproses Berkas...' : 'Unggah Foto dari Komputer / HP'}</span>
+                        <span>{uploadingPhoto ? 'Mengunggah ke Storage...' : 'Unggah Foto ke Storage'}</span>
                         <input
                           type="file"
                           accept="image/*"
@@ -1031,10 +1039,17 @@ export const FormatursView: React.FC = () => {
                       </button>
                     </div>
 
-                    {formPhotoUrl && formPhotoUrl.startsWith('data:') && (
+                    {formPhotoUrl && isBase64DataUrl(formPhotoUrl) && (
+                      <div className="flex items-center gap-1.5 text-[11px] text-amber-800 font-semibold bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        <span>Foto lama masih berformat Base64. Unggah ulang agar tersimpan ke Supabase Storage.</span>
+                      </div>
+                    )}
+
+                    {formPhotoUrl && !isBase64DataUrl(formPhotoUrl) && formPhotoUrl.includes('/formatur-photos/') && (
                       <div className="flex items-center gap-1.5 text-[11px] text-emerald-700 font-semibold bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        <span>Foto berkas lokal terpasang & teroptimasi</span>
+                        <span>Foto tersimpan di Supabase Storage (URL ringan)</span>
                       </div>
                     )}
 

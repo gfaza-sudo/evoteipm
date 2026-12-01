@@ -161,34 +161,36 @@ export const VoterLoginView: React.FC<VoterLoginViewProps> = ({ onSwitchToAdmin 
           </form>
 
           {/* Quick Demo Credentials Helper */}
-          <div className="pt-2 border-t border-slate-100">
-            <span className="text-[11px] font-bold text-slate-400 block mb-2 uppercase tracking-wider text-center">
-              STATUS AKUN
-            </span>
-            <div className="grid grid-cols-2 gap-2 text-[11px]">
-              {notVotedVoter && (
-                <button
-                  type="button"
-                  onClick={() => handleQuickLogin(notVotedVoter)}
-                  className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-900 text-left transition-colors"
-                >
-                  <span className="font-bold block truncate">Akun Belum Memilih</span>
-                  <span className="text-[10px] text-emerald-700 block font-mono truncate">{notVotedVoter.user_id}</span>
-                </button>
-              )}
+          {(notVotedVoter || alreadyVotedVoter) && (
+            <div className="pt-2 border-t border-slate-100">
+              <span className="text-[11px] font-bold text-slate-400 block mb-2 uppercase tracking-wider text-center">
+                STATUS AKUN
+              </span>
+              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                {notVotedVoter && (
+                  <button
+                    type="button"
+                    onClick={() => handleQuickLogin(notVotedVoter)}
+                    className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-900 text-left transition-colors"
+                  >
+                    <span className="font-bold block truncate">Akun Belum Memilih</span>
+                    <span className="text-[10px] text-emerald-700 block font-mono truncate">{notVotedVoter.user_id}</span>
+                  </button>
+                )}
 
-              {alreadyVotedVoter && (
-                <button
-                  type="button"
-                  onClick={() => handleQuickLogin(alreadyVotedVoter)}
-                  className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-left transition-colors"
-                >
-                  <span className="font-bold block truncate">Akun Sudah Memilih</span>
-                  <span className="text-[10px] text-slate-500 block font-mono truncate">{alreadyVotedVoter.user_id}</span>
-                </button>
-              )}
+                {alreadyVotedVoter && (
+                  <button
+                    type="button"
+                    onClick={() => handleQuickLogin(alreadyVotedVoter)}
+                    className="p-2.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 text-left transition-colors"
+                  >
+                    <span className="font-bold block truncate">Akun Sudah Memilih</span>
+                    <span className="text-[10px] text-slate-500 block font-mono truncate">{alreadyVotedVoter.user_id}</span>
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Switch to Admin Portal */}
           <div className="pt-2 text-center">

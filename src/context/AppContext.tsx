@@ -3,6 +3,10 @@ import { dbService } from '../lib/dbService';
 import { hashPassword } from '../lib/supabase';
 import { AppSettings, Formatur, PimpinanAsal, UserRole, Voter, VoteStats } from '../types';
 
+interface RefreshOptions {
+  syncVotes?: boolean;
+}
+
 interface AppContextType {
   role: UserRole;
   adminLoggedIn: boolean;
@@ -27,7 +31,7 @@ interface AppContextType {
   // Voting
   castVote: (formaturIds: string[]) => Promise<{ success: boolean; message: string }>;
   // Refresh & updates
-  refreshData: () => Promise<void>;
+  refreshData: (options?: RefreshOptions) => Promise<void>;
   updateSettings: (newSettings: Partial<AppSettings>) => Promise<void>;
 }
 
@@ -35,6 +39,28 @@ const AppContext = createContext<AppContextType | null>(null);
 
 const STORAGE_KEY_ADMIN_AUTH = 'evote_admin_auth';
 const STORAGE_KEY_VOTER_AUTH = 'evote_current_voter';
+
+function computeStats(
+  votersList: Voter[],
+  pimpinan: PimpinanAsal[],
+  formatursList: Formatur[]
+): VoteStats {
+  const totalVoters = votersList.length;
+  const votedCount = votersList.filter((v) => v.has_voted).length;
+  const notVotedCount = totalVoters - votedCount;
+  const participationPercentage = totalVoters > 0 ? Math.round((votedCount / totalVoters) * 100) : 0;
+  const totalVotesCount = formatursList.reduce((acc, f) => acc + (f.votes_count || 0), 0);
+
+  return {
+    totalVoters,
+    totalPimpinan: pimpinan.length,
+    totalFormaturs: formatursList.length,
+    votedCount,
+    notVotedCount,
+    participationPercentage,
+    totalVotesCount,
+  };
+}
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [role, setRole] = useState<UserRole>('guest');
@@ -66,93 +92,107 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [adminActiveTab, setAdminActiveTab] = useState<'dashboard' | 'pimpinan' | 'voters' | 'formaturs' | 'results' | 'settings'>('dashboard');
   const [voterActiveView, setVoterActiveView] = useState<'login' | 'profile' | 'ballot'>('login');
 
-  const refreshData = async () => {
+  const loadGuestData = async () => {
+    const [fetchedSettings, summaryFormaturs] = await Promise.all([
+      dbService.getSettings(),
+      dbService.getFormatursSummary(),
+    ]);
+    setSettings(fetchedSettings);
+    setFormaturs(summaryFormaturs);
+  };
+
+  const loadVoterData = async () => {
+    const [fetchedSettings, fetchedFormaturs] = await Promise.all([
+      dbService.getSettings(),
+      dbService.getFormaturs(),
+    ]);
+    setSettings(fetchedSettings);
+    setFormaturs(fetchedFormaturs);
+  };
+
+  const loadAdminData = async (syncVotes = false) => {
+    if (syncVotes) {
+      await dbService.syncVotesWithVoters();
+    }
+    const [fetchedSettings, fetchedFormaturs, fetchedPimpinan, fetchedVoters] = await Promise.all([
+      dbService.getSettings(),
+      dbService.getFormaturs(),
+      dbService.getPimpinanList(),
+      dbService.getVoters(),
+    ]);
+
+    setSettings(fetchedSettings);
+    setFormaturs(fetchedFormaturs);
+    setPimpinanList(fetchedPimpinan);
+    setVoters(fetchedVoters);
+    setStats(computeStats(fetchedVoters, fetchedPimpinan, fetchedFormaturs));
+
+    if (currentVoter) {
+      const updatedVoter = fetchedVoters.find((v) => v.id === currentVoter.id);
+      if (updatedVoter) {
+        setCurrentVoter(updatedVoter);
+        sessionStorage.setItem(STORAGE_KEY_VOTER_AUTH, JSON.stringify(updatedVoter));
+      }
+    }
+  };
+
+  const refreshData = async (options?: RefreshOptions) => {
     try {
       const status = await dbService.initStatus();
       setDbStatus(status);
 
-      await dbService.syncVotesWithVoters();
-
-      const [fetchedSettings, fetchedFormaturs, fetchedPimpinan, fetchedVoters, fetchedStats] =
-        await Promise.all([
-          dbService.getSettings(),
-          dbService.getFormaturs(),
-          dbService.getPimpinanList(),
-          dbService.getVoters(),
-          dbService.getStats(),
-        ]);
-
-      setSettings(fetchedSettings);
-      setFormaturs(fetchedFormaturs);
-      setPimpinanList(fetchedPimpinan);
-      setVoters(fetchedVoters);
-      setStats(fetchedStats);
-
-      // If voter is currently logged in, update their local status
-      if (currentVoter) {
-        const updatedVoter = fetchedVoters.find((v) => v.id === currentVoter.id);
-        if (updatedVoter) {
-          setCurrentVoter(updatedVoter);
-          sessionStorage.setItem(STORAGE_KEY_VOTER_AUTH, JSON.stringify(updatedVoter));
-        }
+      if (role === 'voter' && !adminLoggedIn) {
+        await loadVoterData();
+      } else if (adminLoggedIn || role === 'admin') {
+        await loadAdminData(Boolean(options?.syncVotes));
+      } else {
+        await loadGuestData();
       }
     } catch (e) {
       console.error('Error refreshing data:', e);
     }
   };
 
-  // Initial load
+  // Initial load (sekali saja saat halaman dibuka, tanpa polling latar belakang)
   useEffect(() => {
     const init = async () => {
       setLoading(true);
-      const status = await dbService.initStatus();
-      setDbStatus(status);
-      await refreshData();
+      try {
+        const status = await dbService.initStatus();
+        setDbStatus(status);
 
-      // Check existing admin session
-      const adminAuth = sessionStorage.getItem(STORAGE_KEY_ADMIN_AUTH);
-      if (adminAuth === 'true') {
-        setAdminLoggedIn(true);
-        setRole('admin');
+        const adminAuth = sessionStorage.getItem(STORAGE_KEY_ADMIN_AUTH) === 'true';
+        const savedVoterStr = sessionStorage.getItem(STORAGE_KEY_VOTER_AUTH);
+
+        if (adminAuth) {
+          setAdminLoggedIn(true);
+          setRole('admin');
+          await loadAdminData(false);
+        } else if (savedVoterStr) {
+          let parsedVoter: Voter | null = null;
+          try {
+            parsedVoter = JSON.parse(savedVoterStr);
+          } catch {}
+
+          if (parsedVoter) {
+            setCurrentVoter(parsedVoter);
+            setRole('voter');
+            setVoterActiveView('profile');
+            await loadVoterData();
+          } else {
+            await loadGuestData();
+          }
+        } else {
+          await loadGuestData();
+        }
+      } catch (e) {
+        console.error('Error initializing app:', e);
+      } finally {
+        setLoading(false);
       }
-
-      // Check existing voter session
-      const savedVoterStr = sessionStorage.getItem(STORAGE_KEY_VOTER_AUTH);
-      if (savedVoterStr) {
-        try {
-          const voter = JSON.parse(savedVoterStr);
-          setCurrentVoter(voter);
-          setRole('voter');
-          setVoterActiveView(voter.has_voted ? 'profile' : 'profile');
-        } catch {}
-      }
-
-      setLoading(false);
     };
 
     init();
-  }, []);
-
-  // Automatically sync latest settings & formaturs when switching back to browser tab (PC/Mobile)
-  useEffect(() => {
-    let lastSyncAt = Date.now();
-    const handleSync = () => {
-      const now = Date.now();
-      if (now - lastSyncAt < 4000) return;
-      lastSyncAt = now;
-      refreshData();
-    };
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        handleSync();
-      }
-    };
-    window.addEventListener('focus', handleSync);
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      window.removeEventListener('focus', handleSync);
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
   }, []);
 
   // Admin login
@@ -167,6 +207,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setAdminLoggedIn(true);
       setRole('admin');
       sessionStorage.setItem(STORAGE_KEY_ADMIN_AUTH, 'true');
+      await loadAdminData(false);
       return { success: true, message: 'Login Administrator Berhasil!' };
     }
 
@@ -188,7 +229,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setRole('voter');
       sessionStorage.setItem(STORAGE_KEY_VOTER_AUTH, JSON.stringify(result.voter));
       setVoterActiveView('profile');
-      await refreshData();
+      await loadVoterData();
       return { success: true, message: result.message };
     }
     return { success: false, message: result.message };
@@ -209,10 +250,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const result = await dbService.submitVote(currentVoter.id, formaturIds);
     if (result.success) {
-      // Refresh local stats
-      await refreshData();
-      // Update active voter instance
-      setCurrentVoter((prev) => (prev ? { ...prev, has_voted: true, voted_at: new Date().toISOString() } : null));
+      const votedAt = new Date().toISOString();
+      const updatedVoter = { ...currentVoter, has_voted: true, voted_at: votedAt };
+      setCurrentVoter(updatedVoter);
+      sessionStorage.setItem(STORAGE_KEY_VOTER_AUTH, JSON.stringify(updatedVoter));
+
+      const chosenSet = new Set(formaturIds);
+      setFormaturs((prev) =>
+        prev.map((f) => (chosenSet.has(f.id) ? { ...f, votes_count: (f.votes_count || 0) + 1 } : f))
+      );
     }
     return result;
   };

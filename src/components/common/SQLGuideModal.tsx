@@ -219,6 +219,32 @@ GRANT EXECUTE ON FUNCTION public.submit_ballot(UUID, UUID[]) TO anon, authentica
 INSERT INTO public.settings (org_name, org_period, admin_username, admin_password_hash, max_formatur_choices)
 SELECT 'Pimpinan Cabang Ikatan Pelajar Muhammadiyah Sepanjang', 'Periode 2026 - 2028', 'admin', '88c5ac40891d2b53180e83ad67104286465af8b548d681240487392da288d057', 7
 WHERE NOT EXISTS (SELECT 1 FROM public.settings);
+
+-- 9. SUPABASE STORAGE BUCKET UNTUK FOTO FORMATUR (WAJIB AGAR TIDAK BASE64)
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('formatur-photos', 'formatur-photos', true)
+ON CONFLICT (id) DO UPDATE SET public = true;
+
+DROP POLICY IF EXISTS "Public read formatur photos" ON storage.objects;
+CREATE POLICY "Public read formatur photos"
+ON storage.objects FOR SELECT
+USING (bucket_id = 'formatur-photos');
+
+DROP POLICY IF EXISTS "Public upload formatur photos" ON storage.objects;
+CREATE POLICY "Public upload formatur photos"
+ON storage.objects FOR INSERT
+WITH CHECK (bucket_id = 'formatur-photos');
+
+DROP POLICY IF EXISTS "Public update formatur photos" ON storage.objects;
+CREATE POLICY "Public update formatur photos"
+ON storage.objects FOR UPDATE
+USING (bucket_id = 'formatur-photos')
+WITH CHECK (bucket_id = 'formatur-photos');
+
+DROP POLICY IF EXISTS "Public delete formatur photos" ON storage.objects;
+CREATE POLICY "Public delete formatur photos"
+ON storage.objects FOR DELETE
+USING (bucket_id = 'formatur-photos');
 `;
 
   const grantOnlyScript = `GRANT USAGE ON SCHEMA public TO anon, authenticated;

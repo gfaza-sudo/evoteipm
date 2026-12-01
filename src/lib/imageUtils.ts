@@ -92,6 +92,88 @@ export async function compressImageFile(
 }
 
 /**
+ * Cek apakah string adalah Base64 data URL
+ */
+export function isBase64DataUrl(value?: string | null): boolean {
+  return Boolean(value && value.trim().toLowerCase().startsWith('data:'));
+}
+
+/**
+ * Kompres file gambar di browser dan hasilkan Blob JPEG siap unggah ke Supabase Storage.
+ * Tidak menghasilkan string Base64 untuk disimpan ke database.
+ */
+export async function compressImageToBlob(
+  file: File,
+  options: CompressOptions = {}
+): Promise<Blob> {
+  const { maxWidth = 600, maxHeight = 750, quality = 0.78 } = options;
+
+  if (!file.type.startsWith('image/')) {
+    throw new Error('File yang dipilih bukan berkas gambar yang valid (JPG, PNG, WEBP).');
+  }
+
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Gambar rusak atau format tidak didukung browser.'));
+    };
+
+    img.onload = () => {
+      try {
+        let { naturalWidth: width, naturalHeight: height } = img;
+        if (!width || !height) {
+          width = img.width || 600;
+          height = img.height || 750;
+        }
+
+        if (width > maxWidth || height > maxHeight) {
+          const ratio = Math.min(maxWidth / width, maxHeight / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          URL.revokeObjectURL(objectUrl);
+          return resolve(file);
+        }
+
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+
+        canvas.toBlob(
+          (blob) => {
+            URL.revokeObjectURL(objectUrl);
+            if (blob) {
+              resolve(blob);
+            } else {
+              resolve(file);
+            }
+          },
+          'image/jpeg',
+          quality
+        );
+      } catch (err) {
+        URL.revokeObjectURL(objectUrl);
+        reject(err);
+      }
+    };
+
+    img.src = objectUrl;
+  });
+}
+
+/**
  * Format ukuran byte ke string human-readable (KB / MB)
  */
 export function formatFileSize(bytes: number): string {
